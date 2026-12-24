@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `fx2-test watch-switches` to report timestamped switch changes and
+  sampled transients with per-switch debounce.
 - Added an opt-in `fx2-test led-test` command to exercise both LED displays,
   verify mask readback, and restore their original settings.
 - Split the kernel module and hardware test utility into `src/` and `tests/`, with independent build targets.
