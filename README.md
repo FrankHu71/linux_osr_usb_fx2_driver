@@ -39,7 +39,18 @@ sudo tests/fx2-test /dev/osrfx20 seven-segment
 
 Loopback compares each 64-byte write with its readback and fails on a
 mismatch or short transfer. The three state reads do not change the board
-settings. For manual switch and LED checks, see [Debugging](docs/debugging.md).
+settings.
+
+To exercise both LED displays, run:
+
+```sh
+sudo tests/fx2-test /dev/osrfx20 led-test
+```
+
+The test holds each of four patterns for half a second, verifies the masks
+reported by the board, and restores the original masks. Watch the board
+while it runs to verify that the LEDs actually light; readback alone cannot
+confirm that. See [Debugging](docs/debugging.md) for individual LED controls.
 
 Unload with `sudo rmmod osrfx2` after closing the device.
 

@@ -40,7 +40,12 @@ built `osrfx2.ko` after a guest reboot.
 - **Bulk timeout or mismatch:** Check attachment and binding again, then
   retry `sudo tests/fx2-test /dev/osrfx20 loopback 100`. A short transfer
   or a payload mismatch is a failed test, even if the device enumerates.
+- **LED test:** Run `sudo tests/fx2-test /dev/osrfx20 led-test` and watch
+  for all off, two alternating patterns, then all on. The tool checks the
+  reported masks and attempts to restore the originals on failure or
+  Ctrl+C. A disconnect can prevent restoration; the tool reports if
+  either mask could not be restored.
 - **Manual controls:** Toggle a switch and compare successive `switches`
-  reads. For an explicit LED test, read the current display mask, set a
-  temporary mask (for example `bargraph 0x55` or `seven-segment 0x3f`),
-  observe the display, and restore the saved mask.
+  reads. To test a single display without the sequence, read its current
+  mask, set a temporary mask (for example `bargraph 0x55` or
+  `seven-segment 0x3f`), observe the display, and restore the saved mask.
