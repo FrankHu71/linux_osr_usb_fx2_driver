@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@
 #define MAX_ITERATIONS 1000000
 #define DEFAULT_POLL_MS 20
 #define MAX_POLL_MS 1000
+#define LED_POSITIONS 8
 
 struct led_display {
 	const char *name;
@@ -230,7 +232,151 @@ static bool led_write_check(int fd, const struct led_display *display, __u8 mask
 	return true;
 }
 
-static int led_test(int fd)
+static bool led_apply(int fd, struct led_display *display, __u8 mask)
+{
+	if (stop_signal)
+		return false;
+	/* A failed write can still have reached the board. */
+	display->touched = true;
+	return led_write_check(fd, display, mask);
+}
+
+static int led_patterns(int fd, struct led_display *displays, size_t count)
+{
+	static const __u8 patterns[] = { 0x00, 0x55, 0xaa, 0xff };
+	size_t i, j;
+
+	for (i = 0; i < sizeof(patterns) / sizeof(patterns[0]); ++i) {
+		for (j = 0; j < count; ++j) {
+			if (!led_apply(fd, &displays[j], patterns[i]))
+				return EXIT_FAILURE;
+		}
+		printf("bargraph and seven-segment: 0x%02x matched\n", (unsigned int)patterns[i]);
+		fflush(stdout);
+		if (!wait_ms(500, "led-test: pause"))
+			return EXIT_FAILURE;
+	}
+	return EXIT_SUCCESS;
+}
+
+enum led_answer {
+	LED_STOP,
+	LED_LIT,
+	LED_VISUAL_FAILURE,
+};
+
+static int led_walk_read(char *ch)
+{
+	struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
+
+	while (!stop_signal) {
+		/* Bound the wait in case a signal arrives just before poll(). */
+		int ready = poll(&input, 1, 100);
+		ssize_t n;
+
+		if (ready == 0 || (ready < 0 && errno == EINTR))
+			continue;
+		if (ready < 0) {
+			perror("led-walk: poll");
+			return -1;
+		}
+		if (stop_signal)
+			break;
+		n = read(STDIN_FILENO, ch, 1);
+		if (n >= 0)
+			return (int)n;
+		if (errno != EINTR) {
+			perror("led-walk: input");
+			return -1;
+		}
+	}
+	return -1;
+}
+
+static enum led_answer led_walk_prompt(const struct led_display *display,
+				       unsigned int position, unsigned int mask)
+{
+	while (!stop_signal) {
+		bool extra = false;
+		int answer = -1, n;
+		char ch;
+
+		if (printf("%s position %u (mask 0x%02x): is only the expected light on? [y/n/q] ",
+			   display->name, position, mask) < 0 || fflush(stdout) == EOF) {
+			perror("led-walk: prompt");
+			break;
+		}
+		while ((n = led_walk_read(&ch)) > 0 && ch != '\n') {
+			if (ch == ' ' || ch == '\t' || ch == '\r')
+				continue;
+			if (answer >= 0)
+				extra = true;
+			else
+				answer = (unsigned char)ch;
+		}
+		if (n < 0 || stop_signal)
+			break;
+		if (n == 0) {
+			fputs("led-walk: input closed; test incomplete\n", stderr);
+			break;
+		}
+		if (!extra) {
+			if (answer == 'y' || answer == 'Y')
+				return LED_LIT;
+			if (answer == 'n' || answer == 'N')
+				return LED_VISUAL_FAILURE;
+			if (answer == 'q' || answer == 'Q') {
+				fputs("led-walk: stopped by operator; test incomplete\n", stderr);
+				break;
+			}
+		}
+		fputs("led-walk: enter y, n, or q\n", stderr);
+	}
+	return LED_STOP;
+}
+
+static int led_walk(int fd, struct led_display *displays, size_t count)
+{
+	unsigned int position, failures = 0;
+	size_t j;
+
+	for (j = 0; j < count; ++j) {
+		if (!led_apply(fd, &displays[j], 0))
+			return EXIT_FAILURE;
+	}
+
+	for (j = 0; j < count; ++j) {
+		for (position = 1; position <= LED_POSITIONS; ++position) {
+			unsigned int mask = 1u << (position - 1);
+			enum led_answer answer;
+
+			if (!led_apply(fd, &displays[j], (__u8)mask)) {
+				if (!stop_signal)
+					fprintf(stderr, "led-walk: hardware check failed for %s position %u\n",
+						displays[j].name, position);
+				return EXIT_FAILURE;
+			}
+			answer = led_walk_prompt(&displays[j], position, mask);
+			if (answer == LED_STOP)
+				return EXIT_FAILURE;
+			if (answer == LED_VISUAL_FAILURE) {
+				fprintf(stderr, "led-walk: visual failure at %s position %u (mask 0x%02x)\n",
+					displays[j].name, position, mask);
+				++failures;
+			}
+		}
+		if (j + 1 < count && !led_apply(fd, &displays[j], 0))
+			return EXIT_FAILURE;
+	}
+	if (failures) {
+		fprintf(stderr, "led-walk: %u visual failure(s) across %zu positions\n",
+			failures, count * LED_POSITIONS);
+		return EXIT_FAILURE;
+	}
+	return EXIT_SUCCESS;
+}
+
+static int led_test(int fd, bool guided)
 {
 	struct led_display displays[] = {
 		{ .name = "bargraph", .get_request = OSRFX2_GET_BARGRAPH,
@@ -238,13 +384,13 @@ static int led_test(int fd)
 		{ .name = "seven-segment", .get_request = OSRFX2_GET_SEVEN_SEG,
 		  .set_request = OSRFX2_SET_SEVEN_SEG },
 	};
-	static const __u8 patterns[] = { 0x00, 0x55, 0xaa, 0xff };
 	const size_t display_count = sizeof(displays) / sizeof(displays[0]);
-	const size_t pattern_count = sizeof(patterns) / sizeof(patterns[0]);
+	const char *command = guided ? "led-walk" : "led-test";
+	bool touched = false, restored = true;
 	int result = EXIT_FAILURE;
-	size_t i, j;
+	size_t j;
 
-	if (!install_stop_handlers("led-test: sigaction"))
+	if (!install_stop_handlers(guided ? "led-walk: sigaction" : "led-test: sigaction"))
 		return EXIT_FAILURE;
 
 	for (j = 0; j < display_count; ++j) {
@@ -253,36 +399,30 @@ static int led_test(int fd)
 			goto restore;
 	}
 
-	for (i = 0; i < pattern_count; ++i) {
-		for (j = 0; j < display_count; ++j) {
-			if (stop_signal)
-				goto restore;
-			/* A failed write can still have reached the board. */
-			displays[j].touched = true;
-			if (!led_write_check(fd, &displays[j], patterns[i]))
-				goto restore;
-		}
-		printf("bargraph and seven-segment: 0x%02x matched\n", (unsigned int)patterns[i]);
-		fflush(stdout);
-		if (!wait_ms(500, "led-test: pause"))
-			goto restore;
-	}
-	result = EXIT_SUCCESS;
+	result = guided ? led_walk(fd, displays, display_count) :
+			  led_patterns(fd, displays, display_count);
 
 restore:
 	for (j = 0; j < display_count; ++j) {
-		if (displays[j].touched && !led_write_check(fd, &displays[j], displays[j].saved)) {
+		if (!displays[j].touched)
+			continue;
+		touched = true;
+		if (!led_write_check(fd, &displays[j], displays[j].saved)) {
 			fprintf(stderr, "%s: could not restore mask 0x%02x\n", displays[j].name,
 				(unsigned int)displays[j].saved);
+			restored = false;
 			result = EXIT_FAILURE;
 		}
 	}
 	if (stop_signal) {
-		fprintf(stderr, "led-test: interrupted by signal %d\n", (int)stop_signal);
+		fprintf(stderr, "%s: interrupted by signal %d\n", command, (int)stop_signal);
 		result = EXIT_FAILURE;
 	}
 	if (result == EXIT_SUCCESS)
-		puts("PASS: LED patterns matched on both displays; original masks restored");
+		puts(guided ? "PASS: operator confirmed every LED position; original masks restored" :
+			      "PASS: LED patterns matched on both displays; original masks restored");
+	else if (guided && touched && restored)
+		fputs("led-walk: original masks restored\n", stderr);
 	return result;
 }
 
@@ -294,8 +434,9 @@ static void usage(const char *program)
 		"  %s DEVICE watch-switches [POLL_MS]\n"
 		"  %s DEVICE bargraph [MASK]\n"
 		"  %s DEVICE seven-segment [MASK]\n"
-		"  %s DEVICE led-test\n",
-		program, program, program, program, program, program);
+		"  %s DEVICE led-test\n"
+		"  %s DEVICE led-walk\n",
+		program, program, program, program, program, program, program);
 }
 
 int main(int argc, char **argv)
@@ -303,7 +444,7 @@ int main(int argc, char **argv)
 	unsigned long request = 0, number = DEFAULT_ITERATIONS;
 	int fd, result, mode = O_RDONLY;
 	const char *command;
-	bool set_led, test_leds = false, watch = false;
+	bool set_led, test_leds = false, guided = false, watch = false;
 	__u8 value;
 
 	if (argc == 2 && !strcmp(argv[1], "--help")) {
@@ -330,8 +471,9 @@ int main(int argc, char **argv)
 		request = set_led ? OSRFX2_SET_BARGRAPH : OSRFX2_GET_BARGRAPH;
 	} else if (!strcmp(command, "seven-segment")) {
 		request = set_led ? OSRFX2_SET_SEVEN_SEG : OSRFX2_GET_SEVEN_SEG;
-	} else if (!strcmp(command, "led-test") && argc == 3) {
+	} else if (argc == 3 && (!strcmp(command, "led-test") || !strcmp(command, "led-walk"))) {
 		test_leds = true;
+		guided = !strcmp(command, "led-walk");
 		mode = O_RDWR;
 	} else {
 		goto invalid;
@@ -343,6 +485,11 @@ int main(int argc, char **argv)
 		mode = O_WRONLY;
 	}
 
+	if (guided && fcntl(STDIN_FILENO, F_GETFL) < 0) {
+		perror("led-walk: stdin");
+		return EXIT_FAILURE;
+	}
+
 	fd = open(argv[1], mode);
 	if (fd < 0) {
 		perror(argv[1]);
@@ -352,7 +499,7 @@ int main(int argc, char **argv)
 	if (watch) {
 		result = watch_switches(fd, number);
 	} else if (test_leds) {
-		result = led_test(fd);
+		result = led_test(fd, guided);
 	} else if (!request) {
 		result = loopback(fd, number);
 	} else {

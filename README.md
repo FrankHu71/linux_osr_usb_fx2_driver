@@ -63,9 +63,19 @@ sudo tests/fx2-test /dev/osrfx20 led-test
 ```
 
 The test holds each of four patterns for half a second, verifies the masks
-reported by the board, and restores the original masks. Watch the board
-while it runs to verify that the LEDs actually light; readback alone cannot
-confirm that. See [Debugging](docs/debugging.md) for individual LED controls.
+reported by the board, and restores the original masks. For a guided visual
+check instead, run:
+
+```sh
+sudo tests/fx2-test /dev/osrfx20 led-walk
+```
+
+The walk selects one position at a time on the bar graph and seven-segment
+display. Each prompt shows the position (1-8) and its mask. Enter `y` if
+only the expected light is on or `n` to record a visual failure and
+continue. Enter `q` or press Ctrl+C to stop. Hardware readback failures are
+reported separately, and the tool verifies restoration of the original
+masks. See [Debugging](docs/debugging.md) for individual LED controls.
 
 Unload with `sudo rmmod osrfx2` after closing the device.
 

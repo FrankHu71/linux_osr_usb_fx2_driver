@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `fx2-test led-walk` for guided, individual LED checks with separate
+  visual and hardware failures and restoration of the original masks.
 - Added `fx2-test watch-switches` to report timestamped switch changes and
   sampled transients with per-switch debounce.
 - Added an opt-in `fx2-test led-test` command to exercise both LED displays,
