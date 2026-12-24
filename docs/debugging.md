@@ -45,6 +45,10 @@ built `osrfx2.ko` after a guest reboot.
   reported masks and attempts to restore the originals on failure or
   Ctrl+C. A disconnect can prevent restoration; the tool reports if
   either mask could not be restored.
+- **Guided LED walk:** Run `sudo tests/fx2-test /dev/osrfx20 led-walk`.
+  A `visual failure` is an operator observation even when the mask matched.
+  A `hardware check failed` message means the tool could not set or verify
+  the requested mask. The walk waits for an answer at each position.
 - **Manual controls:** Toggle a switch and compare successive `switches`
   reads. To test a single display without the sequence, read its current
   mask, set a temporary mask (for example `bargraph 0x55` or
