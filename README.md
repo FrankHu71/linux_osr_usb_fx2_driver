@@ -17,6 +17,7 @@ make -C tests
 
 `src/` builds `osrfx2.ko`. `tests/` builds `fx2-test` independently of the
 kernel headers. Neither build requires a connected board.
+Run `make -C tests check` for hardware-independent switch debounce tests.
 
 ## Load and test
 
@@ -40,6 +41,20 @@ sudo tests/fx2-test /dev/osrfx20 seven-segment
 Loopback compares each 64-byte write with its readback and fails on a
 mismatch or short transfer. The three state reads do not change the board
 settings.
+
+To watch switch changes in real time, run:
+
+```sh
+sudo tests/fx2-test /dev/osrfx20 watch-switches
+```
+
+The monitor prints the initial mask, then timestamps changes as elapsed
+seconds. `changed`, `set`, and `cleared` are bit masks. Each bit is confirmed
+after two consecutive samples; `transient` marks bits that returned to their
+previous value before confirmation. Brief transitions between polls may be
+missed. The default polling delay is 20 ms; pass a delay from 1 to 1000 ms
+after `watch-switches` to change it. Press Ctrl+C to stop and release the
+device for other commands.
 
 To exercise both LED displays, run:
 
