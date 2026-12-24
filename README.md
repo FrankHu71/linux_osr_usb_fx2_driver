@@ -1,0 +1,52 @@
+# usb-fx2-driver
+
+`osrfx2` is an out-of-tree Linux USB driver for the OSR USB-FX2 Learning Kit
+(`0547:1002`). It exposes bulk loopback (OUT `0x06`, IN `0x88`) and synchronous
+switch and LED controls through `/dev/osrfx2N`. It does not install firmware
+or depend on the Windows DMF driver.
+
+## Build
+
+On Ubuntu, run from the repository root:
+
+```sh
+sudo apt install build-essential linux-headers-$(uname -r) usbutils
+make -C src
+make -C tests
+```
+
+`src/` builds `osrfx2.ko`. `tests/` builds `fx2-test` independently of the
+kernel headers. Neither build requires a connected board.
+
+## Load and test
+
+With the board connected (or attached to the guest with USB/IP):
+
+```sh
+lsusb -d 0547:1002
+sudo insmod src/osrfx2.ko
+ls -l /dev/osrfx2*
+```
+
+Use the node shown above; the first board is normally `/dev/osrfx20`:
+
+```sh
+sudo tests/fx2-test /dev/osrfx20 loopback 100
+sudo tests/fx2-test /dev/osrfx20 switches
+sudo tests/fx2-test /dev/osrfx20 bargraph
+sudo tests/fx2-test /dev/osrfx20 seven-segment
+```
+
+Loopback compares each 64-byte write with its readback and fails on a
+mismatch or short transfer. The three state reads do not change the board
+settings. For manual switch and LED checks, see [Debugging](docs/debugging.md).
+
+Unload with `sudo rmmod osrfx2` after closing the device.
+
+## Project documentation
+
+- [Architecture](docs/architecture.md): USB endpoints, device lifetime, and the userspace API
+- [Debugging](docs/debugging.md): USB/IP, driver binding, and hardware checks
+- [Development log](docs/development-log.md): project and test milestones
+- [VM selection](docs/decisions/0001-vm-selection.md): Ubuntu on QEMU/WHPX for Windows-hosted hardware tests
+- [Changelog](CHANGELOG.md): changes by release
