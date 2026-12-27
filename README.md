@@ -201,6 +201,12 @@ kernel work item. A root-writable `interval_ms` attribute changes the speed
 while a mutex protects the shared counter state. The guide documents the
 board's segment wiring, and unloading the lab restores the saved display.
 
+[Lab 11](src/labs/lab11.md) shows what happens when the board disappears
+while a program holds a file open. Reads of `/dev/fx2sw0` return the
+switch mask, and the log follows each probe's reference-counted state
+through disconnect, reconnect, and the last `close()`. A stale handle gets
+`ENODEV` and never touches the vanished board.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
