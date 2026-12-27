@@ -154,6 +154,7 @@ static int lab10_probe(struct usb_interface *interface,
 		       const struct usb_device_id *id)
 {
 	struct lab10 *lab;
+	unsigned int interval_ms;
 	int ret;
 
 	lab = kzalloc(sizeof(*lab), GFP_KERNEL);
@@ -179,8 +180,11 @@ static int lab10_probe(struct usb_interface *interface,
 		goto err_free;
 	}
 
+	mutex_lock(&lab->lock);
+	interval_ms = lab->interval_ms;	/* a sysfs write may already have changed it */
+	mutex_unlock(&lab->lock);
 	dev_info(&interface->dev, "saved display 0x%02x; counting every %u ms\n",
-		 lab->original, lab->interval_ms);
+		 lab->original, interval_ms);
 	schedule_delayed_work(&lab->tick, 0);
 	return 0;
 
