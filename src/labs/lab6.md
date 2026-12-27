@@ -89,11 +89,17 @@ original=$(cat "$bargraph")
 ```
 
 Start `sudo python3 src/labs/lab6.py` again in the second terminal, then
-write a pattern and restore the original value:
+write a pattern and restore the original value. The `if` skips both writes
+when the earlier read failed, so the LEDs are never left without a saved
+mask to restore:
 
 ```sh
-printf '%s\n' 0x55 | sudo tee "$bargraph" >/dev/null
-printf '%s\n' "$original" | sudo tee "$bargraph" >/dev/null
+if [ -n "$original" ]; then
+    printf '%s\n' 0x55 | sudo tee "$bargraph" >/dev/null
+    printf '%s\n' "$original" | sudo tee "$bargraph" >/dev/null
+else
+    echo 'Could not read the bar graph; skipping the writes.'
+fi
 ```
 
 The write of `0x55` looks like this:

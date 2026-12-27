@@ -52,7 +52,7 @@ def decode(fields, pending):
             direction = 'IN' if request_type & 0x80 else 'OUT'
             kind_name = REQUEST_KINDS[(request_type >> 5) & 3]
             recipient = RECIPIENTS[request_type & 0x1f] if (request_type & 0x1f) < 4 else 'other'
-            name = REQUESTS.get(request, 'unknown') if kind_name == 'vendor' else 'standard request'
+            name = REQUESTS.get(request, 'unknown') if kind_name == 'vendor' else f'{kind_name} request'
             line = (f'SETUP  {kind_name} {direction} to {recipient}: request 0x{request:02x} ({name}), '
                     f'wValue 0x{value}, wIndex 0x{index}, wLength {length}')
             if '=' in rest:
