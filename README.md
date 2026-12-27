@@ -191,6 +191,11 @@ logs each switch report from its completion callback. It contrasts
 event-driven reports with polling, shows raw switch bounces, recovers from
 an endpoint stall, and stops the URB with `usb_poison_urb()` on unload.
 
+[Lab 9](src/labs/lab9.md) creates `/dev/fx2lab0` with `usb_register_dev()`.
+Data written to it is sent to the bulk OUT endpoint, and reads return what
+the board loops back on the bulk IN endpoint. The guide covers packet
+sizes, partial reads and writes, and unplugging while the device is open.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
