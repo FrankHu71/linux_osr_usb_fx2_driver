@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `fx2-test reconnect` to verify that a stale device handle fails and
+  run a short loopback after the FX2 reconnects.
 - Added `fx2-test loopback-endurance` for timed USB soak tests with throughput,
   latency, and error reporting.
 - Added `fx2-test doctor` for read-only USB, driver, and device access diagnostics.

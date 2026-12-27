@@ -97,6 +97,19 @@ masks. See [Debugging](docs/debugging.md) for individual LED controls.
 
 Unload with `sudo rmmod osrfx2` after closing the device.
 
+To test recovery from unplugging the board:
+
+```sh
+sudo tests/fx2-test /dev/osrfx20 reconnect 30
+```
+
+Follow the prompts to unplug and reconnect to the same port (or detach and
+reattach through USB/IP to the same virtual port). The tool checks for
+`ENODEV` on the old handle and closes it, finds the matching board even if
+its node number changed, then runs five verified loopbacks. The timeout
+applies to each wait separately (1 to 300 seconds, default 30). The tool
+does not attach, detach, or change USB/IP sharing itself.
+
 ## Project documentation
 
 - [Architecture](docs/architecture.md): USB endpoints, device lifetime, and the userspace API

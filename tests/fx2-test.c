@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -10,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -23,6 +27,10 @@
 #define MAX_ENDURANCE_SECONDS 3600
 #define DEFAULT_POLL_MS 20
 #define MAX_POLL_MS 1000
+#define DEFAULT_RECONNECT_SECONDS 30
+#define MAX_RECONNECT_SECONDS 300
+#define RECONNECT_POLL_MS 100
+#define RECONNECT_ITERATIONS 5
 #define LED_POSITIONS 8
 
 struct led_display {
@@ -258,6 +266,157 @@ static bool wait_ms(unsigned long ms, const char *context)
 		}
 	}
 	return false;
+}
+
+static char *device_interface(int fd)
+{
+	char path[PATH_MAX];
+	struct stat st;
+
+	if (fstat(fd, &st) < 0)
+		return NULL;
+	if (!S_ISCHR(st.st_mode)) {
+		errno = ENOTTY;
+		return NULL;
+	}
+	snprintf(path, sizeof(path), "/sys/dev/char/%u:%u/device",
+		 major(st.st_rdev), minor(st.st_rdev));
+	return realpath(path, NULL);
+}
+
+static int reopen_at_interface(const char *interface, char *node, size_t capacity)
+{
+	glob_t devices = { 0 };
+	int fd = -1, error = ENOENT;
+	size_t i;
+
+	glob("/sys/class/misc/osrfx2[0-9]*/device", GLOB_NOSORT, NULL, &devices);
+	for (i = 0; i < devices.gl_pathc; ++i) {
+		const char *link = devices.gl_pathv[i];
+		const char *name = link + sizeof("/sys/class/misc/") - 1;
+		char *target = realpath(link, NULL);
+		bool match = target && strcmp(target, interface) == 0;
+
+		free(target);
+		if (!match)
+			continue;
+		if (snprintf(node, capacity, "/dev/%.*s", (int)strcspn(name, "/"), name) >=
+		    (int)capacity)
+			continue;
+		fd = open(node, O_RDWR | O_CLOEXEC);
+		if (fd < 0) {
+			error = errno;
+			continue;
+		}
+		target = device_interface(fd);
+		match = target && strcmp(target, interface) == 0;
+		free(target);
+		if (match)
+			break;
+		close(fd);
+		fd = -1;
+		error = ENODEV;
+	}
+	globfree(&devices);
+	errno = error;
+	return fd;
+}
+
+static bool within_reconnect_wait(const struct timespec *start, unsigned long seconds,
+				  const char *stage)
+{
+	struct timespec now;
+
+	if (stop_signal)
+		fprintf(stderr, "reconnect: interrupted while waiting for %s.\n", stage);
+	else if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		perror("reconnect: clock");
+	else if (elapsed_seconds(start, &now) >= (double)seconds)
+		fprintf(stderr, "reconnect: timed out waiting for %s.\n", stage);
+	else
+		return true;
+	return false;
+}
+
+static int reconnect(int fd, const char *original, unsigned long seconds)
+{
+	struct timespec start;
+	char node[PATH_MAX], *interface = NULL;
+	int result = EXIT_FAILURE, error = ENOENT;
+	bool disconnected = false;
+	__u8 value;
+
+	if (!install_stop_handlers("reconnect: sigaction"))
+		goto done;
+	interface = device_interface(fd);
+	if (!interface || ioctl(fd, OSRFX2_GET_SWITCHES, &value) < 0) {
+		perror("reconnect: identify the initial FX2");
+		goto done;
+	}
+	printf("Unplug %s or detach it via USB/IP (timeout: %lu s).\n", original, seconds);
+	if (fflush(stdout) == EOF)
+		goto done;
+	if (clock_gettime(CLOCK_MONOTONIC, &start) < 0)
+		goto clock_error;
+	while (within_reconnect_wait(&start, seconds, "disconnect on the old handle")) {
+		if (ioctl(fd, OSRFX2_GET_SWITCHES, &value) < 0) {
+			error = errno;
+			if (error == ENODEV) {
+				disconnected = true;
+				break;
+			}
+			if (error != EINTR && error != ESHUTDOWN && error != EPROTO &&
+			    error != ETIMEDOUT) {
+				fprintf(stderr, "reconnect: old handle returned an unexpected error: %s\n",
+					strerror(error));
+				goto done;
+			}
+		}
+		wait_ms(RECONNECT_POLL_MS, "reconnect: disconnect wait");
+	}
+	if (!disconnected)
+		goto done;
+	if (close(fd) < 0) {
+		fd = -1;
+		perror("reconnect: close the old handle");
+		goto done;
+	}
+	fd = -1;
+	puts("Old handle returned ENODEV and was closed.");
+	printf("Reconnect the same board to the same USB port, or reattach it via USB/IP "
+	       "to the same virtual port (timeout: %lu s).\n", seconds);
+	if (fflush(stdout) == EOF)
+		goto done;
+	if (clock_gettime(CLOCK_MONOTONIC, &start) < 0)
+		goto clock_error;
+	while (within_reconnect_wait(&start, seconds, "the FX2 to reconnect")) {
+		fd = reopen_at_interface(interface, node, sizeof(node));
+		if (fd >= 0)
+			break;
+		error = errno;
+		wait_ms(RECONNECT_POLL_MS, "reconnect: reattach wait");
+	}
+	if (fd < 0) {
+		if (!stop_signal)
+			fprintf(stderr, "reconnect: last node-open result: %s\n", strerror(error));
+		goto done;
+	}
+	printf("Reopened the FX2 as %s; checking bulk loopback.\n", node);
+	if (fflush(stdout) == EOF)
+		goto done;
+	if (!stop_signal)
+		result = loopback(fd, RECONNECT_ITERATIONS);
+	if (result != EXIT_SUCCESS && !stop_signal)
+		fputs("reconnect: bulk verification after reconnect failed.\n", stderr);
+	goto done;
+
+clock_error:
+	perror("reconnect: clock");
+done:
+	if (fd >= 0)
+		close(fd);
+	free(interface);
+	return stop_signal ? 128 + stop_signal : result;
 }
 
 static bool sample_switches(int fd, uint8_t *mask)
@@ -568,13 +727,15 @@ static void usage(const char *program)
 		"  %s doctor\n"
 		"  %s DEVICE loopback [ITERATIONS]\n"
 		"  %s DEVICE loopback-endurance SECONDS\n"
+		"  %s DEVICE reconnect [TIMEOUT_SECONDS]\n"
 		"  %s DEVICE switches\n"
 		"  %s DEVICE watch-switches [POLL_MS]\n"
 		"  %s DEVICE bargraph [MASK]\n"
 		"  %s DEVICE seven-segment [MASK]\n"
 		"  %s DEVICE led-test\n"
 		"  %s DEVICE led-walk\n",
-		program, program, program, program, program, program, program, program, program);
+		program, program, program, program, program, program, program, program,
+		program, program);
 }
 
 int main(int argc, char **argv)
@@ -583,6 +744,7 @@ int main(int argc, char **argv)
 	int fd, result, mode = O_RDONLY;
 	const char *command;
 	bool set_led, test_leds = false, guided = false, watch = false, endurance = false;
+	bool test_reconnect = false;
 	__u8 value;
 
 	if (argc == 2 && !strcmp(argv[1], "--help")) {
@@ -604,6 +766,12 @@ int main(int argc, char **argv)
 		if (argc != 4 || parse_number(argv[3], MAX_ENDURANCE_SECONDS, &number) || !number)
 			goto invalid;
 		endurance = true;
+		mode = O_RDWR;
+	} else if (!strcmp(command, "reconnect")) {
+		number = DEFAULT_RECONNECT_SECONDS;
+		if (argc == 4 && (parse_number(argv[3], MAX_RECONNECT_SECONDS, &number) || !number))
+			goto invalid;
+		test_reconnect = true;
 		mode = O_RDWR;
 	} else if (!strcmp(command, "switches") && argc == 3) {
 		request = OSRFX2_GET_SWITCHES;
@@ -641,7 +809,9 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 
-	if (watch) {
+	if (test_reconnect) {
+		return reconnect(fd, argv[1], number);
+	} else if (watch) {
 		result = watch_switches(fd, number);
 	} else if (test_leds) {
 		result = led_test(fd, guided);

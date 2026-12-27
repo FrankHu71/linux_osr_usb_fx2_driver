@@ -50,6 +50,12 @@ built `osrfx2.ko` after a guest reboot.
   loopback-endurance 30` to measure verified round trips, throughput,
   and latency. Results distinguish timeouts, short reads/writes, and
   payload mismatches. Bulk traffic can change the bar-graph mask.
+- **Reconnect:** Run `sudo tests/fx2-test /dev/osrfx20 reconnect 30` and
+  follow its prompts. For a VM, run `sudo usbip port` and then detach the
+  FX2 from a second terminal with `sudo usbip detach -p PORT`. When
+  prompted, reattach using `sudo usbip attach -r HOST -b BUSID`. Use the
+  same physical or virtual USB port so the tool does not select another
+  board. The report distinguishes disconnect, reopen, and bulk failures.
 - **LED test:** Run `sudo tests/fx2-test /dev/osrfx20 led-test` and watch
   for all off, two alternating patterns, then all on. The tool checks the
   reported masks and attempts to restore the originals on failure or
