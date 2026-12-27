@@ -144,8 +144,28 @@ cat /sys/bus/usb/drivers/osrfx2_lab1/*:*/bargraph
 sudo rmmod lab1
 ```
 
-The regular `make -C src` build does not build the lab. Reload
-`src/osrfx2.ko` after unloading `lab1` to use the normal test commands.
+[Lab 2](src/labs/lab2.md) extends Lab 1 with a writable `bargraph` attribute.
+An ordinary user can read the mask; writing requires root. Use a decimal
+value from `0` to `255` or a hex value from `0x00` to `0xff`. A leading
+zero without `0x` is interpreted as octal.
+
+With one board attached and neither `lab1` nor `osrfx2` loaded:
+
+```sh
+make -C src/labs
+sudo insmod src/labs/lab2.ko
+set -- /sys/bus/usb/drivers/osrfx2_lab2/*:*/bargraph
+bargraph=$1
+original=$(cat "$bargraph")
+printf '%s\n' 0x55 | sudo tee "$bargraph" >/dev/null
+cat "$bargraph"  # Expected: 0x55
+printf '%s\n' "$original" | sudo tee "$bargraph" >/dev/null
+sudo rmmod lab2
+```
+
+The regular `make -C src` build does not build the labs. Reload
+`src/osrfx2.ko` after unloading the lab module to use the normal test
+commands.
 
 ## Project documentation
 
