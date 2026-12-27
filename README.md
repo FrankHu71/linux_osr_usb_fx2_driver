@@ -171,6 +171,11 @@ the raw segment mask and leaves the bar graph unchanged.
 read-only `switches` sysfs attribute. The guide shows how to compare masks
 before and after flipping a switch without changing either LED display.
 
+[Lab 5](src/labs/lab5.md) logs the board's device, configuration,
+interface, and endpoint descriptors to the kernel log and compares them with
+`lsusb -v`. It explains which endpoint each lab and the main driver use and
+sends no requests to the board.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
