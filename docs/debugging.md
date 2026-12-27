@@ -46,6 +46,10 @@ built `osrfx2.ko` after a guest reboot.
 - **Bulk timeout or mismatch:** Check attachment and binding again, then
   retry `sudo tests/fx2-test /dev/osrfx20 loopback 100`. A short transfer
   or a payload mismatch is a failed test, even if the device enumerates.
+- **Intermittent bulk errors:** Run `sudo tests/fx2-test /dev/osrfx20
+  loopback-endurance 30` to measure verified round trips, throughput,
+  and latency. Results distinguish timeouts, short reads/writes, and
+  payload mismatches. Bulk traffic can change the bar-graph mask.
 - **LED test:** Run `sudo tests/fx2-test /dev/osrfx20 led-test` and watch
   for all off, two alternating patterns, then all on. The tool checks the
   reported masks and attempts to restore the originals on failure or
