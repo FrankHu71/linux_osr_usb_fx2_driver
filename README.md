@@ -176,6 +176,11 @@ interface, and endpoint descriptors to the kernel log and compares them with
 `lsusb -v`. It explains which endpoint each lab and the main driver use and
 sends no requests to the board.
 
+[Lab 6](src/labs/lab6.md) uses `usbmon` and the
+[`lab6.py`](src/labs/lab6.py) decoder to show the USB control transfers
+behind Lab 4's switch read and Lab 2's bar-graph write, including each
+setup packet's fields and the data stage.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
