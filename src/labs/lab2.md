@@ -18,8 +18,8 @@ ls -l src/labs/lab2.ko
 ```
 
 `lsusb` should show `ID 0547:1002`. If you are using a VM, attach the board
-to the guest before proceeding. `make` builds both lab modules but does not
-load either one.
+to the guest before proceeding. `make` builds the lab modules but does not
+load them.
 
 ## 2. Load Lab 2 and save the current mask
 

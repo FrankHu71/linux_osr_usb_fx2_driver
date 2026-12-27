@@ -149,7 +149,7 @@ An ordinary user can read the mask; writing requires root. Use a decimal
 value from `0` to `255` or a hex value from `0x00` to `0xff`. A leading
 zero without `0x` is interpreted as octal.
 
-With one board attached and neither `lab1` nor `osrfx2` loaded:
+With one board attached and no other FX2 module loaded:
 
 ```sh
 make -C src/labs
@@ -162,6 +162,10 @@ cat "$bargraph"  # Expected: 0x55
 printf '%s\n' "$original" | sudo tee "$bargraph" >/dev/null
 sudo rmmod lab2
 ```
+
+[Lab 3](src/labs/lab3.md) applies the same read/write pattern to the
+seven-segment display. It exposes a `seven_segment` sysfs attribute for
+the raw segment mask and leaves the bar graph unchanged.
 
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
