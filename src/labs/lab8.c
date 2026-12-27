@@ -4,16 +4,31 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/usb.h>
+#include <linux/workqueue.h>
 
 struct lab8 {
 	struct usb_interface *interface;
 	struct urb *urb;
 	u8 *buffer;
+	struct work_struct clear_halt;
 	spinlock_t lock;	/* protects last_report, have_report, and reports */
 	u8 last_report;
 	bool have_report;
 	unsigned int reports;
 };
+
+/* usb_clear_halt() sleeps, so a stall is cleared from process context. */
+static void lab8_clear_halt(struct work_struct *work)
+{
+	struct lab8 *lab = container_of(work, struct lab8, clear_halt);
+	int ret;
+
+	ret = usb_clear_halt(interface_to_usbdev(lab->interface), lab->urb->pipe);
+	if (!ret)
+		ret = usb_submit_urb(lab->urb, GFP_KERNEL);
+	if (ret && ret != -EPERM && ret != -ENODEV && ret != -ESHUTDOWN)
+		dev_warn(&lab->interface->dev, "could not recover from stall: %d\n", ret);
+}
 
 static void lab8_report(struct urb *urb)
 {
@@ -25,13 +40,14 @@ static void lab8_report(struct urb *urb)
 	switch (urb->status) {
 	case 0:
 		break;
-	case -ENOENT:		/* usb_kill_urb() during unload */
+	case -ENOENT:		/* usb_kill_urb() or usb_poison_urb() during unload */
 	case -ECONNRESET:	/* usb_unlink_urb() */
 	case -ESHUTDOWN:	/* device or host controller went away */
 		dev_info(dev, "report URB stopped: %d\n", urb->status);
 		return;
-	case -EPIPE:
-		dev_err(dev, "interrupt endpoint stalled; reconnect the device to resume reports\n");
+	case -EPIPE:		/* endpoint halted; resubmitting alone cannot recover */
+		dev_warn(dev, "interrupt endpoint stalled; clearing the halt\n");
+		schedule_work(&lab->clear_halt);
 		return;
 	default:
 		dev_warn_ratelimited(dev, "report URB error: %d\n", urb->status);
@@ -111,6 +127,7 @@ static int lab8_probe(struct usb_interface *interface,
 		return -ENOMEM;
 	lab->interface = interface;
 	spin_lock_init(&lab->lock);
+	INIT_WORK(&lab->clear_halt, lab8_clear_halt);
 	lab->urb = usb_alloc_urb(0, GFP_KERNEL);
 	lab->buffer = kmalloc(usb_endpoint_maxp(ep), GFP_KERNEL);
 	if (!lab->urb || !lab->buffer) {
@@ -150,7 +167,9 @@ static void lab8_disconnect(struct usb_interface *interface)
 	struct lab8 *lab = usb_get_intfdata(interface);
 
 	sysfs_remove_group(&interface->dev.kobj, &lab8_group);
-	usb_kill_urb(lab->urb);
+	/* Cancel the URB and reject later submissions, including from lab8_clear_halt(). */
+	usb_poison_urb(lab->urb);
+	cancel_work_sync(&lab->clear_halt);
 	usb_free_urb(lab->urb);
 	kfree(lab->buffer);
 	kfree(lab);
@@ -167,7 +186,7 @@ static struct usb_driver lab8_driver = {
 	.probe = lab8_probe,
 	.disconnect = lab8_disconnect,
 	.id_table = lab8_ids,
-	/* Leave the URB running on unbind so lab8_disconnect() must kill it. */
+	/* Leave the URB running on unbind so lab8_disconnect() must stop it. */
 	.soft_unbind = 1,
 };
 module_usb_driver(lab8_driver);

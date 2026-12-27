@@ -93,8 +93,8 @@ sudo rmmod lab8
 sudo dmesg | grep osrfx2_lab8 | tail -n 2
 ```
 
-This time the URB stops with `-2` (`-ENOENT`), because the driver's own
-`usb_kill_urb()` cancelled it. To return to the main driver and its
+This time the URB stops with `-2` (`-ENOENT`), because the driver itself
+cancelled it with `usb_poison_urb()`. To return to the main driver and its
 `/dev/osrfx2*` node:
 
 ```sh
@@ -119,16 +119,24 @@ callback checks `urb->status`:
   `GFP_ATOMIC`, which does not sleep, to wait for the next report.
 - `-ENOENT`, `-ECONNRESET`, or `-ESHUTDOWN`: the URB was cancelled. Return
   without resubmitting; resubmitting would race with the shutdown.
+- `-EPIPE`: the board *stalled* (halted) the endpoint. It stays halted, so
+  resubmitting alone would fail again. Clearing the halt with
+  `usb_clear_halt()` sends a control request and must sleep, so the
+  callback schedules a work item, `lab8_clear_halt()`, to clear the halt
+  and resubmit from process context. The log says
+  `interrupt endpoint stalled; clearing the halt`. The board does not
+  normally stall this endpoint, so you are unlikely to see this message.
 - Anything else: a transfer error. Log it and resubmit.
 
 The sysfs `show` functions take the same spinlock with `spin_lock_irq()`.
 That keeps a reader from seeing a mask and count from two different
 reports.
 
-`lab8_disconnect()` removes the sysfs files, then calls `usb_kill_urb()`.
-It cancels the URB, waits for the callback to finish, and blocks any
-resubmission. Only after that can the URB and buffer be freed. The driver
-sets `soft_unbind`, so on `rmmod` the USB core leaves the URB running and
-`usb_kill_urb()` does the cancelling. Without `soft_unbind`, the core would
-cancel it first (with `-ESHUTDOWN`), but the driver should still kill its
-own URBs.
+`lab8_disconnect()` removes the sysfs files, then calls `usb_poison_urb()`.
+Like `usb_kill_urb()`, it cancels the URB and waits for the callback to
+finish. It also rejects every later submission, including one from a
+pending `lab8_clear_halt()`, which `cancel_work_sync()` then cancels or
+waits for. Only after that can the URB and buffer be freed. The driver sets
+`soft_unbind`, so on `rmmod` the USB core leaves the URB running and the
+driver does the cancelling. Without `soft_unbind`, the core would cancel it
+first (with `-ESHUTDOWN`), but the driver should still stop its own URBs.
