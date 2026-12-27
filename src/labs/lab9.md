@@ -119,7 +119,9 @@ buffers. It then calls `usb_bulk_msg()`, which submits a bulk transfer and
 sleeps until it completes or times out. `lab9_read()` does the same on the
 IN pipe. It always asks for a full packet, so the board can never send more
 than the buffer holds. A mutex makes reads and writes from different
-processes take turns.
+processes take turns. Because both functions can wait for the board, a
+program that opens the device with `O_NONBLOCK` gets `-EOPNOTSUPP`
+(`Operation not supported`) instead of a read or write that blocks.
 
 `lab9_disconnect()` can run while a program still has the file open. It
 removes the device node, so nobody new can open it, and sets

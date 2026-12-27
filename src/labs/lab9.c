@@ -71,6 +71,8 @@ static ssize_t lab9_write(struct file *file, const char __user *buf,
 
 	if (!count)
 		return 0;
+	if (file->f_flags & O_NONBLOCK)
+		return -EOPNOTSUPP;
 	count = min(count, lab->packet_size);
 	data = memdup_user(buf, count);
 	if (IS_ERR(data))
@@ -101,6 +103,8 @@ static ssize_t lab9_read(struct file *file, char __user *buf, size_t count,
 
 	if (!count)
 		return 0;
+	if (file->f_flags & O_NONBLOCK)
+		return -EOPNOTSUPP;
 	ret = mutex_lock_interruptible(&lab->io_mutex);
 	if (ret)
 		return ret;
