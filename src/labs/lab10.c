@@ -26,8 +26,9 @@ static const u8 digits[10] = {
 struct lab10 {
 	struct usb_interface *interface;
 	struct delayed_work tick;
-	struct mutex lock;	/* protects digit and interval_ms */
-	unsigned int digit;
+	struct mutex lock;	/* protects digit, shown, and interval_ms */
+	unsigned int digit;	/* next digit to show */
+	int shown;		/* digit on the display, or -1 before the first write */
 	unsigned int interval_ms;
 	u8 original;
 };
@@ -64,6 +65,7 @@ static void lab10_tick(struct work_struct *work)
 		dev_warn_ratelimited(&lab->interface->dev, "display write failed: %d\n", ret);
 	} else {
 		mutex_lock(&lab->lock);
+		lab->shown = digit;
 		lab->digit = (digit + 1) % ARRAY_SIZE(digits);
 		mutex_unlock(&lab->lock);
 	}
@@ -112,14 +114,15 @@ static ssize_t digit_show(struct device *dev, struct device_attribute *attr,
 			  char *buf)
 {
 	struct lab10 *lab = usb_get_intfdata(to_usb_interface(dev));
-	unsigned int next;
+	int shown;
 
 	mutex_lock(&lab->lock);
-	next = lab->digit;
+	shown = lab->shown;
 	mutex_unlock(&lab->lock);
 
-	/* lab->digit is the next digit to show; report the one on the display. */
-	return sysfs_emit(buf, "%u\n", (next + 9) % 10);
+	if (shown < 0)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", shown);
 }
 static DEVICE_ATTR_RO(digit);
 
@@ -159,6 +162,7 @@ static int lab10_probe(struct usb_interface *interface,
 
 	lab->interface = interface;
 	lab->interval_ms = 1000;
+	lab->shown = -1;
 	mutex_init(&lab->lock);
 	INIT_DELAYED_WORK(&lab->tick, lab10_tick);
 	ret = fx2_read_display(interface_to_usbdev(interface), &lab->original);
@@ -167,8 +171,13 @@ static int lab10_probe(struct usb_interface *interface,
 
 	usb_set_intfdata(interface, lab);
 	ret = sysfs_create_group(&interface->dev.kobj, &lab10_group);
-	if (ret)
+	if (ret) {
+		/* A write to interval_ms may have queued the work before a later file failed. */
+		cancel_delayed_work_sync(&lab->tick);
+		if (lab->shown >= 0)
+			fx2_write_display(interface_to_usbdev(interface), lab->original);
 		goto err_free;
+	}
 
 	dev_info(&interface->dev, "saved display 0x%02x; counting every %u ms\n",
 		 lab->original, lab->interval_ms);

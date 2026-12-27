@@ -39,7 +39,7 @@ Lab 10 has three files:
 | File | Access | Meaning |
 |---|---|---|
 | `interval_ms` | read; root can write | Time between digits, 100 to 2000 ms |
-| `digit` | read-only | The digit the counter last sent to the display |
+| `digit` | read-only | The digit on the display (`No data available` until the first one appears) |
 | `segments` | read-only | The segment mask read back from the board |
 
 ```sh
