@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added `fx2-test doctor` for read-only USB, driver, and device access diagnostics.
 - Added `fx2-test led-walk` for guided, individual LED checks with separate
   visual and hardware failures and restoration of the original masks.
 - Added `fx2-test watch-switches` to report timestamped switch changes and

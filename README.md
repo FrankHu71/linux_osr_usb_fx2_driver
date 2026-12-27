@@ -42,6 +42,11 @@ Loopback compares each 64-byte write with its readback and fails on a
 mismatch or short transfer. The three state reads do not change the board
 settings.
 
+If the board or device node is not usable, run `tests/fx2-test doctor` as
+your usual user. It reports USB detection, driver binding, the registered
+node, and USB/IP when detectable. Its read-only open distinguishes a busy
+node from a permissions problem without sending requests to the board.
+
 To watch switch changes in real time, run:
 
 ```sh
