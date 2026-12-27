@@ -55,6 +55,8 @@ static int lab11_open(struct inode *inode, struct file *file)
 	open_files = ++lab->open_files;
 	mutex_unlock(&lab->lock);
 	file->private_data = lab;
+	/* Serialize read() calls that share this file's position, as for regular files. */
+	file->f_mode |= FMODE_ATOMIC_POS;
 	pr_info("instance %u: opened; %u file(s) open\n", lab->instance,
 		open_files);
 	return 0;
@@ -86,8 +88,6 @@ static ssize_t lab11_read(struct file *file, char __user *buf, size_t count,
 
 	if (!count)
 		return 0;
-	if (count < LAB11_LINE_LEN)
-		return -EINVAL;
 	ret = mutex_lock_interruptible(&lab->lock);
 	if (ret)
 		return ret;
@@ -101,6 +101,10 @@ static ssize_t lab11_read(struct file *file, char __user *buf, size_t count,
 	if (*ppos) {
 		mutex_unlock(&lab->lock);
 		return 0;
+	}
+	if (count < LAB11_LINE_LEN) {
+		mutex_unlock(&lab->lock);
+		return -EINVAL;
 	}
 	/* Holding the lock keeps disconnect from finishing while we use the board. */
 	ret = usb_control_msg_recv(lab->usb, 0, FX2_READ_SWITCHES,
