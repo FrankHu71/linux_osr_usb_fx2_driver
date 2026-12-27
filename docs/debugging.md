@@ -2,6 +2,12 @@
 
 ## Check USB enumeration and driver binding
 
+Run `tests/fx2-test doctor` as the user experiencing the problem. It reads
+Linux sysfs and briefly opens the matching node read-only, then closes it.
+It does not send I/O to the board, change driver binding, or attach USB/IP
+devices. It returns zero if at least one FX2 node can be opened. If USB/IP
+is detected, `sudo usbip port` shows the remote endpoint.
+
 On the Linux system that should own the board, run:
 
 ```sh

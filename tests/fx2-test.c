@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fx2-doctor.h"
 #include "osrfx2_ioctl.h"
 #include "switch-debounce.h"
 
@@ -429,6 +430,7 @@ restore:
 static void usage(const char *program)
 {
 	fprintf(stderr, "Usage:\n"
+		"  %s doctor\n"
 		"  %s DEVICE loopback [ITERATIONS]\n"
 		"  %s DEVICE switches\n"
 		"  %s DEVICE watch-switches [POLL_MS]\n"
@@ -436,7 +438,7 @@ static void usage(const char *program)
 		"  %s DEVICE seven-segment [MASK]\n"
 		"  %s DEVICE led-test\n"
 		"  %s DEVICE led-walk\n",
-		program, program, program, program, program, program, program);
+		program, program, program, program, program, program, program, program);
 }
 
 int main(int argc, char **argv)
@@ -451,6 +453,8 @@ int main(int argc, char **argv)
 		usage(argv[0]);
 		return EXIT_SUCCESS;
 	}
+	if (argc == 2 && !strcmp(argv[1], "doctor"))
+		return fx2_doctor();
 	if (argc < 3 || argc > 4)
 		goto invalid;
 
