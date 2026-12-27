@@ -74,6 +74,17 @@ missed. The default polling delay is 20 ms; pass a delay from 1 to 1000 ms
 after `watch-switches` to change it. Press Ctrl+C to stop and release the
 device for other commands.
 
+For interrupt-driven switch changes instead of polling, use:
+
+```sh
+sudo tests/fx2-test /dev/osrfx20 watch-switch-events
+```
+
+The tool waits without polling and prints the switch mask for each unread
+event. Rapid changes can coalesce into the latest mask. Use `switches` for
+a current snapshot, `watch-switches` for debounced polling, and Ctrl+C to
+stop the event watcher.
+
 To exercise both LED displays, run:
 
 ```sh

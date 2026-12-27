@@ -10,5 +10,6 @@
 #define OSRFX2_SET_BARGRAPH   _IOW('X', 0x02, __u8)
 #define OSRFX2_GET_SEVEN_SEG  _IOR('X', 0x03, __u8)
 #define OSRFX2_SET_SEVEN_SEG  _IOW('X', 0x04, __u8)
+#define OSRFX2_WAIT_SWITCH_EVENT _IOR('X', 0x05, __u8)
 
 #endif

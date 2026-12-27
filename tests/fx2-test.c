@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#define _XOPEN_SOURCE 700
+#define _GNU_SOURCE
 
 #include <errno.h>
 #include <fcntl.h>
@@ -499,6 +499,55 @@ stopped:
 	return stop_signal == SIGINT || stop_signal == SIGTERM ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
+static int watch_switch_events(int fd)
+{
+	struct pollfd event = { .fd = fd, .events = POLLPRI };
+	sigset_t signals, previous;
+	int result = EXIT_FAILURE;
+
+	if (!install_stop_handlers("watch-switch-events: sigaction"))
+		return EXIT_FAILURE;
+	sigemptyset(&signals);
+	sigaddset(&signals, SIGINT);
+	sigaddset(&signals, SIGTERM);
+	if (sigprocmask(SIG_BLOCK, &signals, &previous) < 0) {
+		perror("watch-switch-events: block signals");
+		return EXIT_FAILURE;
+	}
+	puts("Waiting for interrupt-driven switch changes (Ctrl+C to stop).");
+	if (fflush(stdout) == EOF)
+		goto done;
+	while (!stop_signal) {
+		__u8 mask;
+
+		if (ppoll(&event, 1, NULL, &previous) < 0) {
+			if (errno == EINTR)
+				continue;
+			perror("watch-switch-events: wait");
+			break;
+		}
+		if (ioctl(fd, OSRFX2_WAIT_SWITCH_EVENT, &mask) < 0) {
+			if (errno == EAGAIN || errno == EINTR)
+				continue;
+			if (errno == ENODEV)
+				fputs("watch-switch-events: FX2 disconnected.\n", stderr);
+			else
+				perror("watch-switch-events: read event");
+			break;
+		}
+		if (printf("switch event: 0x%02x\n", (unsigned int)mask) < 0 || fflush(stdout) == EOF)
+			break;
+	}
+	if (stop_signal == SIGINT || stop_signal == SIGTERM)
+		result = EXIT_SUCCESS;
+done:
+	if (sigprocmask(SIG_SETMASK, &previous, NULL) < 0) {
+		perror("watch-switch-events: restore signal mask");
+		return EXIT_FAILURE;
+	}
+	return result;
+}
+
 static bool led_ioctl(int fd, const struct led_display *display,
 		      unsigned long request, const char *operation, __u8 *value)
 {
@@ -730,12 +779,13 @@ static void usage(const char *program)
 		"  %s DEVICE reconnect [TIMEOUT_SECONDS]\n"
 		"  %s DEVICE switches\n"
 		"  %s DEVICE watch-switches [POLL_MS]\n"
+		"  %s DEVICE watch-switch-events\n"
 		"  %s DEVICE bargraph [MASK]\n"
 		"  %s DEVICE seven-segment [MASK]\n"
 		"  %s DEVICE led-test\n"
 		"  %s DEVICE led-walk\n",
 		program, program, program, program, program, program, program, program,
-		program, program);
+		program, program, program);
 }
 
 int main(int argc, char **argv)
@@ -744,7 +794,7 @@ int main(int argc, char **argv)
 	int fd, result, mode = O_RDONLY;
 	const char *command;
 	bool set_led, test_leds = false, guided = false, watch = false, endurance = false;
-	bool test_reconnect = false;
+	bool test_reconnect = false, watch_events = false;
 	__u8 value;
 
 	if (argc == 2 && !strcmp(argv[1], "--help")) {
@@ -780,6 +830,9 @@ int main(int argc, char **argv)
 		number = DEFAULT_POLL_MS;
 		if (argc == 4 && (parse_number(argv[3], MAX_POLL_MS, &number) || !number))
 			goto invalid;
+	} else if (!strcmp(command, "watch-switch-events") && argc == 3) {
+		watch_events = true;
+		mode = O_RDONLY | O_NONBLOCK;
 	} else if (!strcmp(command, "bargraph")) {
 		request = set_led ? OSRFX2_SET_BARGRAPH : OSRFX2_GET_BARGRAPH;
 	} else if (!strcmp(command, "seven-segment")) {
@@ -811,6 +864,8 @@ int main(int argc, char **argv)
 
 	if (test_reconnect) {
 		return reconnect(fd, argv[1], number);
+	} else if (watch_events) {
+		result = watch_switch_events(fd);
 	} else if (watch) {
 		result = watch_switches(fd, number);
 	} else if (test_leds) {
