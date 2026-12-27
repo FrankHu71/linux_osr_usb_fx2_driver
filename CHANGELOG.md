@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `watch-switch-events` and an opt-in ioctl for interrupts on the FX2
+  switch endpoint, without changing the bulk or polling APIs.
 - Added `fx2-test reconnect` to verify that a stale device handle fails and
   run a short loopback after the FX2 reconnects.
 - Added `fx2-test loopback-endurance` for timed USB soak tests with throughput,
