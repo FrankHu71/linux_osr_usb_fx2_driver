@@ -196,6 +196,11 @@ Data written to it is sent to the bulk OUT endpoint, and reads return what
 the board loops back on the bulk IN endpoint. The guide covers packet
 sizes, partial reads and writes, and unplugging while the device is open.
 
+[Lab 10](src/labs/lab10.md) counts 0-9 on the seven-segment display from a
+kernel work item. A root-writable `interval_ms` attribute changes the speed
+while a mutex protects the shared counter state. The guide documents the
+board's segment wiring, and unloading the lab restores the saved display.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
