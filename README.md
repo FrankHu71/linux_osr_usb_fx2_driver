@@ -167,6 +167,10 @@ sudo rmmod lab2
 seven-segment display. It exposes a `seven_segment` sysfs attribute for
 the raw segment mask and leaves the bar graph unchanged.
 
+[Lab 4](src/labs/lab4.md) reads the eight DIP switches through a
+read-only `switches` sysfs attribute. The guide shows how to compare masks
+before and after flipping a switch without changing either LED display.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
