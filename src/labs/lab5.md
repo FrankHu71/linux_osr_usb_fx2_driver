@@ -99,6 +99,10 @@ set of descriptor lines when the board returns. Then unload the lab:
 sudo rmmod lab5
 ```
 
+If step 2 unloaded a previously built `osrfx2` module, restore it now with
+`sudo insmod src/osrfx2.ko`. If you were using another FX2 module, reload
+that module instead.
+
 ## What happens in the code?
 
 In [`lab5.c`](lab5.c), `lab5_probe()` runs when Linux matches the board.
