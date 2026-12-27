@@ -83,8 +83,11 @@ sudo dmesg | grep osrfx2_lab7 | tail -n 1
 The last line reports `restored bar graph 0xff` (your saved mask).
 If the board is unplugged or detached while Lab 7 is loaded, the lab
 cannot write to it. The log says `board gone; bar graph not restored`,
-and the LEDs keep the last copied mask. Reload Lab 7 to resume mirroring,
-or use [Lab 2](lab2.md) to set the bar graph you want.
+and the LEDs keep the last copied mask. If the board is still connected
+but the restoring write fails, for example because it times out, the log
+says `failed to restore bar graph 0xff: ` followed by the negative error
+code instead. In both cases, reload Lab 7 to resume mirroring, or use
+[Lab 2](lab2.md) to set the bar graph you want.
 
 To return to the main driver and its `/dev/osrfx2*` node:
 

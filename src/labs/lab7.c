@@ -115,7 +115,8 @@ static void lab7_disconnect(struct usb_interface *interface)
 	device_remove_file(&interface->dev, &dev_attr_bargraph);
 	cancel_delayed_work_sync(&lab->poll);
 	ret = fx2_write_bargraph(interface_to_usbdev(interface), lab->original);
-	if (ret == -ENODEV)
+	if (ret && (ret == -ENODEV ||
+		    interface_to_usbdev(interface)->state == USB_STATE_NOTATTACHED))
 		dev_info(&interface->dev, "board gone; bar graph not restored\n");
 	else if (ret)
 		dev_warn(&interface->dev, "failed to restore bar graph 0x%02x: %d\n",
