@@ -126,6 +126,27 @@ does not attach, detach, or change USB/IP sharing itself.
 
 Close all clients before unloading with `sudo rmmod osrfx2`.
 
+## Driver labs
+
+[Lab 1](src/labs/lab1.md) is a standalone USB driver that exposes one
+read-only sysfs attribute, `bargraph`. Reading it sends a vendor control
+request on endpoint zero and prints the board's current eight-bit mask,
+such as `0x55`. There is no `/dev` node, LED write, or bulk transfer.
+
+Lab 1 binds to the same interface as the main driver. On a test system,
+close any FX2 clients and unload `osrfx2` if it is loaded before trying
+the lab. With the board connected:
+
+```sh
+make -C src/labs
+sudo insmod src/labs/lab1.ko
+cat /sys/bus/usb/drivers/osrfx2_lab1/*:*/bargraph
+sudo rmmod lab1
+```
+
+The regular `make -C src` build does not build the lab. Reload
+`src/osrfx2.ko` after unloading `lab1` to use the normal test commands.
+
 ## Project documentation
 
 - [Architecture](docs/architecture.md): USB endpoints, device lifetime, and the userspace API
