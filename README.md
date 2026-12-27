@@ -1,9 +1,11 @@
 # usb-fx2-driver
 
 `osrfx2` is an out-of-tree Linux USB driver for the OSR USB-FX2 Learning Kit
-(`0547:1002`). It exposes bulk loopback (OUT `0x06`, IN `0x88`) and synchronous
-switch and LED controls through `/dev/osrfx2N`. It does not install firmware
-or depend on the Windows DMF driver.
+(`0547:1002`). It exposes bulk loopback (OUT `0x06`, IN `0x88`), switch and
+LED controls, and interrupt-driven switch events (IN `0x81`) through
+`/dev/osrfx2N`. It does not install firmware. The `fx2-test` utility provides
+connection diagnostics, endurance and reconnect tests, switch monitoring, and
+LED checks.
 
 ## Build
 
@@ -13,15 +15,18 @@ On Ubuntu, run from the repository root:
 sudo apt install build-essential linux-headers-$(uname -r) usbutils
 make -C src
 make -C tests
+make -C tests check
 ```
 
 `src/` builds `osrfx2.ko`. `tests/` builds `fx2-test` independently of the
 kernel headers. Neither build requires a connected board.
-Run `make -C tests check` for hardware-independent switch debounce tests.
+The `check` target runs hardware-independent switch debounce tests.
 
 ## Load and test
 
-With the board connected (or attached to the guest with USB/IP):
+Connect the physical board to Linux directly or
+[attach it to the guest over USB/IP](docs/debugging.md#check-windows-hosted-usbip).
+Then load the driver and check the device node:
 
 ```sh
 lsusb -d 0547:1002
@@ -29,89 +34,87 @@ sudo insmod src/osrfx2.ko
 ls -l /dev/osrfx2*
 ```
 
-Use the node shown above; the first board is normally `/dev/osrfx20`:
+Set `dev` to the node shown above. The first board is normally
+`/dev/osrfx20`. The node is root-only by default and allows only one open
+client at a time. Stop any running watcher before trying another command.
 
 ```sh
-sudo tests/fx2-test /dev/osrfx20 loopback 100
-sudo tests/fx2-test /dev/osrfx20 switches
-sudo tests/fx2-test /dev/osrfx20 bargraph
-sudo tests/fx2-test /dev/osrfx20 seven-segment
+dev=/dev/osrfx20
 ```
 
-Loopback compares each 64-byte write with its readback and fails on a
-mismatch or short transfer. The three state reads do not change the board
-settings.
+### Diagnose a connection
 
-For a timed USB soak test (1 to 3600 seconds):
+Run `doctor` as the user having trouble, without `sudo`:
 
 ```sh
-sudo tests/fx2-test /dev/osrfx20 loopback-endurance 30
+tests/fx2-test doctor
 ```
 
-It reports verified round trips, bytes and throughput per direction,
-min/mean/max round-trip latency, and error counts. It stops on the first
-transfer failure (exit 1) or after the requested duration (exit 0). Ctrl+C
-stops new transfers and reports partial results (exit 130); an in-flight
-pair may take up to the driver's USB timeouts to finish. Bulk traffic can
-change the bar graph; record its mask first if you need to restore it.
+It reports whether Linux sees the board, which driver owns the interface,
+the node it found, and whether USB/IP is detected. It distinguishes a
+missing node, permission denial, and an already-open device. It returns
+zero if at least one FX2 node can be opened, without sending requests to
+the board or changing its attachment or driver binding.
 
-If the board or device node is not usable, run `tests/fx2-test doctor` as
-your usual user. It reports USB detection, driver binding, the registered
-node, and USB/IP when detectable. Its read-only open distinguishes a busy
-node from a permissions problem without sending requests to the board.
+### Verify bulk transfers
 
-To watch switch changes in real time, run:
+Bulk traffic can change the bar-graph mask. Read the original mask with
+`sudo tests/fx2-test "$dev" bargraph` before testing if you need to restore it.
 
 ```sh
-sudo tests/fx2-test /dev/osrfx20 watch-switches
+sudo tests/fx2-test "$dev" loopback 100
+sudo tests/fx2-test "$dev" loopback-endurance 30
 ```
 
-The monitor prints the initial mask, then timestamps changes as elapsed
-seconds. `changed`, `set`, and `cleared` are bit masks. Each bit is confirmed
-after two consecutive samples; `transient` marks bits that returned to their
-previous value before confirmation. Brief transitions between polls may be
-missed. The default polling delay is 20 ms; pass a delay from 1 to 1000 ms
-after `watch-switches` to change it. Press Ctrl+C to stop and release the
-device for other commands.
+Both commands verify the size and contents of each 64-byte round trip.
+`loopback` runs a fixed packet count. `loopback-endurance` runs for 1 to
+3600 seconds and reports completed round trips, bytes and throughput per
+direction, round-trip latency, and errors. It exits 0 when the run passes,
+1 on the first failure, or 130 after Ctrl+C with partial results. An
+in-flight round trip can finish after the deadline or interrupt.
 
-For interrupt-driven switch changes instead of polling, use:
+### Read and monitor switches
 
 ```sh
-sudo tests/fx2-test /dev/osrfx20 watch-switch-events
+sudo tests/fx2-test "$dev" switches
+sudo tests/fx2-test "$dev" watch-switch-events
+sudo tests/fx2-test "$dev" watch-switches 20
 ```
 
-The tool waits without polling and prints the switch mask for each unread
-event. Rapid changes can coalesce into the latest mask. Use `switches` for
-a current snapshot, `watch-switches` for debounced polling, and Ctrl+C to
-stop the event watcher.
+`switches` reads a snapshot. `watch-switch-events` waits for endpoint
+`0x81` to report a change, without polling or reading from the bulk
+stream. It prints switch masks, not an initial snapshot. Rapid changes
+can coalesce into the latest unread mask.
 
-To exercise both LED displays, run:
+`watch-switches` is the debounced polling alternative. It prints an initial
+mask and timestamps subsequent changes. It confirms each bit after two
+consecutive samples and marks changes that revert before confirmation as
+`transient`. The polling interval defaults to 20 ms and accepts 1 to
+1000 ms. Use Ctrl+C to stop either watcher.
+
+### Check the LED displays
 
 ```sh
-sudo tests/fx2-test /dev/osrfx20 led-test
+sudo tests/fx2-test "$dev" bargraph
+sudo tests/fx2-test "$dev" seven-segment
+sudo tests/fx2-test "$dev" led-test
+sudo tests/fx2-test "$dev" led-walk
 ```
 
-The test holds each of four patterns for half a second, verifies the masks
-reported by the board, and restores the original masks. For a guided visual
-check instead, run:
+The first two commands read masks without changing the displays. `led-test`
+checks readback for four patterns on both displays, holding each for half a
+second. A matching mask does not prove the lights are visible.
+
+For a visual check, `led-walk` steps through all 16 positions. Answer `y`
+if only the expected light is on, `n` to record a visual failure and
+continue, or `q` to stop. Ctrl+C also stops the test. Visual failures and
+hardware readback failures are reported separately. Both LED tests attempt
+to restore and verify the original masks, including after cancellation.
+
+### Verify recovery after disconnect
 
 ```sh
-sudo tests/fx2-test /dev/osrfx20 led-walk
-```
-
-The walk selects one position at a time on the bar graph and seven-segment
-display. Each prompt shows the position (1-8) and its mask. Enter `y` if
-only the expected light is on or `n` to record a visual failure and
-continue. Enter `q` or press Ctrl+C to stop. Hardware readback failures are
-reported separately, and the tool verifies restoration of the original
-masks. See [Debugging](docs/debugging.md) for individual LED controls.
-
-Unload with `sudo rmmod osrfx2` after closing the device.
-
-To test recovery from unplugging the board:
-
-```sh
-sudo tests/fx2-test /dev/osrfx20 reconnect 30
+sudo tests/fx2-test "$dev" reconnect 30
 ```
 
 Follow the prompts to unplug and reconnect to the same port (or detach and
@@ -120,6 +123,8 @@ reattach through USB/IP to the same virtual port). The tool checks for
 its node number changed, then runs five verified loopbacks. The timeout
 applies to each wait separately (1 to 300 seconds, default 30). The tool
 does not attach, detach, or change USB/IP sharing itself.
+
+Close all clients before unloading with `sudo rmmod osrfx2`.
 
 ## Project documentation
 
