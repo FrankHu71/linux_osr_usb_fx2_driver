@@ -3,3 +3,4 @@ obj-m += lab2.o
 obj-m += lab3.o
 obj-m += lab4.o
 obj-m += lab5.o
+obj-m += lab7.o

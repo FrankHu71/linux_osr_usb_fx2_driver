@@ -181,6 +181,11 @@ sends no requests to the board.
 behind Lab 4's switch read and Lab 2's bar-graph write, including each
 setup packet's fields and the data stage.
 
+[Lab 7](src/labs/lab7.md) polls the DIP switches from a kernel work item
+and copies the mask to the bar graph, so flipping a switch lights the
+matching LED. The `poll_ms` module parameter sets the interval, and
+unloading the lab restores the saved bar-graph mask.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
