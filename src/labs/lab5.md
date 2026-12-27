@@ -111,4 +111,4 @@ them: `usb->descriptor` holds the device descriptor, `usb->actconfig`
 the active configuration, and `interface->cur_altsetting` the interface
 and its endpoints. Helpers such as `usb_endpoint_type()`,
 `usb_endpoint_dir_in()`, and `usb_endpoint_maxp()` decode the endpoint
-fields. Lab 6 shows the packets that travel over these endpoints.
+fields.
