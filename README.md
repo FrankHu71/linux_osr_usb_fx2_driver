@@ -186,6 +186,11 @@ and copies the mask to the bar graph, so flipping a switch lights the
 matching LED. The `poll_ms` module parameter sets the interval, and
 unloading the lab restores the saved bar-graph mask.
 
+[Lab 8](src/labs/lab8.md) submits an interrupt URB on endpoint `0x81` and
+logs each switch report from its completion callback. It contrasts
+event-driven reports with polling, shows raw switch bounces, and stops the
+URB with `usb_kill_urb()` on unload.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
