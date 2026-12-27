@@ -30,6 +30,9 @@ static void lab8_report(struct urb *urb)
 	case -ESHUTDOWN:	/* device or host controller went away */
 		dev_info(dev, "report URB stopped: %d\n", urb->status);
 		return;
+	case -EPIPE:
+		dev_err(dev, "interrupt endpoint stalled; reconnect the device to resume reports\n");
+		return;
 	default:
 		dev_warn_ratelimited(dev, "report URB error: %d\n", urb->status);
 		goto resubmit;
