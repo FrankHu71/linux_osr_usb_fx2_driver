@@ -1,1 +1,2 @@
 obj-m += lab1.o
+obj-m += lab2.o
