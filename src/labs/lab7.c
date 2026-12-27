@@ -110,11 +110,16 @@ err_free:
 static void lab7_disconnect(struct usb_interface *interface)
 {
 	struct lab7 *lab = usb_get_intfdata(interface);
+	int ret;
 
 	device_remove_file(&interface->dev, &dev_attr_bargraph);
 	cancel_delayed_work_sync(&lab->poll);
-	if (fx2_write_bargraph(interface_to_usbdev(interface), lab->original))
+	ret = fx2_write_bargraph(interface_to_usbdev(interface), lab->original);
+	if (ret == -ENODEV)
 		dev_info(&interface->dev, "board gone; bar graph not restored\n");
+	else if (ret)
+		dev_warn(&interface->dev, "failed to restore bar graph 0x%02x: %d\n",
+			 lab->original, ret);
 	else
 		dev_info(&interface->dev, "restored bar graph 0x%02x\n", lab->original);
 	kfree(lab);
