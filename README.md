@@ -42,6 +42,19 @@ Loopback compares each 64-byte write with its readback and fails on a
 mismatch or short transfer. The three state reads do not change the board
 settings.
 
+For a timed USB soak test (1 to 3600 seconds):
+
+```sh
+sudo tests/fx2-test /dev/osrfx20 loopback-endurance 30
+```
+
+It reports verified round trips, bytes and throughput per direction,
+min/mean/max round-trip latency, and error counts. It stops on the first
+transfer failure (exit 1) or after the requested duration (exit 0). Ctrl+C
+stops new transfers and reports partial results (exit 130); an in-flight
+pair may take up to the driver's USB timeouts to finish. Bulk traffic can
+change the bar graph; record its mask first if you need to restore it.
+
 If the board or device node is not usable, run `tests/fx2-test doctor` as
 your usual user. It reports USB detection, driver binding, the registered
 node, and USB/IP when detectable. Its read-only open distinguishes a busy

@@ -20,6 +20,7 @@
 #define PACKET_SIZE 64
 #define DEFAULT_ITERATIONS 100
 #define MAX_ITERATIONS 1000000
+#define MAX_ENDURANCE_SECONDS 3600
 #define DEFAULT_POLL_MS 20
 #define MAX_POLL_MS 1000
 #define LED_POSITIONS 8
@@ -34,6 +35,22 @@ struct led_display {
 
 static volatile sig_atomic_t stop_signal;
 
+enum packet_result {
+	PACKET_OK,
+	PACKET_IO,
+	PACKET_SHORT_WRITE,
+	PACKET_SHORT_READ,
+	PACKET_MISMATCH,
+	PACKET_INTERRUPTED,
+};
+
+struct packet_status {
+	enum packet_result result;
+	const char *operation;
+	ssize_t size;
+	int error;
+};
+
 static int parse_number(const char *text, unsigned long max, unsigned long *value)
 {
 	int base = (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) ? 16 : 10;
@@ -47,39 +64,61 @@ static int parse_number(const char *text, unsigned long max, unsigned long *valu
 	return errno || *end || *value > max ? -1 : 0;
 }
 
-static int loopback(int fd, unsigned long iterations)
+static struct packet_status exchange_packet(int fd, unsigned long iteration, bool interruptible)
 {
 	unsigned char sent[PACKET_SIZE], received[PACKET_SIZE];
-	unsigned long i;
 	size_t j;
 	ssize_t n;
 
+	for (j = 0; j < sizeof(sent); ++j)
+		sent[j] = (unsigned char)(iteration + 17 * j);
+
+	do {
+		if (interruptible && stop_signal)
+			return (struct packet_status){ .result = PACKET_INTERRUPTED };
+		n = write(fd, sent, sizeof(sent));
+	} while (n < 0 && errno == EINTR);
+	if (n < 0)
+		return (struct packet_status){ PACKET_IO, "bulk write", 0, errno };
+	if (n != (ssize_t)sizeof(sent))
+		return (struct packet_status){ PACKET_SHORT_WRITE, "bulk write", n, 0 };
+
+	/* Once sent, drain the reply even when the operator requests a stop. */
+	do {
+		n = read(fd, received, sizeof(received));
+	} while (n < 0 && errno == EINTR);
+	if (n < 0)
+		return (struct packet_status){ PACKET_IO, "bulk read", 0, errno };
+	if (n != (ssize_t)sizeof(received))
+		return (struct packet_status){ PACKET_SHORT_READ, "bulk read", n, 0 };
+	if (memcmp(sent, received, sizeof(sent)))
+		return (struct packet_status){ PACKET_MISMATCH, "bulk read", n, 0 };
+	return (struct packet_status){ .result = PACKET_OK };
+}
+
+static int loopback(int fd, unsigned long iterations)
+{
+	unsigned long i;
+
 	for (i = 0; i < iterations; ++i) {
-		for (j = 0; j < sizeof(sent); ++j)
-			sent[j] = (unsigned char)(i + 17 * j);
+		struct packet_status status = exchange_packet(fd, i, false);
 
-		do {
-			n = write(fd, sent, sizeof(sent));
-		} while (n < 0 && errno == EINTR);
-		if (n < 0) {
-			perror("bulk write");
+		switch (status.result) {
+		case PACKET_OK:
+			break;
+		case PACKET_IO:
+			fprintf(stderr, "%s: %s\n", status.operation, strerror(status.error));
 			return EXIT_FAILURE;
-		}
-		if (n != (ssize_t)sizeof(sent)) {
-			fprintf(stderr, "Iteration %lu: short write (%zd bytes)\n", i + 1, n);
+		case PACKET_SHORT_WRITE:
+			fprintf(stderr, "Iteration %lu: short write (%zd bytes)\n",
+				i + 1, status.size);
 			return EXIT_FAILURE;
-		}
-
-		do {
-			n = read(fd, received, sizeof(received));
-		} while (n < 0 && errno == EINTR);
-		if (n < 0) {
-			perror("bulk read");
-			return EXIT_FAILURE;
-		}
-		if (n != (ssize_t)sizeof(received) || memcmp(sent, received, sizeof(sent))) {
+		case PACKET_SHORT_READ:
+		case PACKET_MISMATCH:
 			fprintf(stderr, "Iteration %lu: loopback mismatch (%zd bytes received)\n",
-				i + 1, n);
+				i + 1, status.size);
+			return EXIT_FAILURE;
+		case PACKET_INTERRUPTED:
 			return EXIT_FAILURE;
 		}
 	}
@@ -105,6 +144,102 @@ static bool install_stop_handlers(const char *context)
 		return false;
 	}
 	return true;
+}
+
+static double elapsed_seconds(const struct timespec *start, const struct timespec *end)
+{
+	return (double)(end->tv_sec - start->tv_sec) +
+		(double)(end->tv_nsec - start->tv_nsec) / 1000000000.0;
+}
+
+static int loopback_endurance(int fd, unsigned long seconds)
+{
+	struct timespec start, before, after;
+	double latency_sum = 0, latency_min = 0, latency_max = 0, elapsed;
+	unsigned long completed = 0;
+	unsigned int timeouts = 0, short_writes = 0, short_reads = 0;
+	unsigned int mismatches = 0, io_errors = 0;
+	bool failed = false;
+
+	if (!install_stop_handlers("loopback-endurance: sigaction"))
+		return EXIT_FAILURE;
+	if (clock_gettime(CLOCK_MONOTONIC, &start) < 0)
+		goto clock_error;
+
+	while (!stop_signal) {
+		struct packet_status status;
+		double latency;
+
+		if (clock_gettime(CLOCK_MONOTONIC, &before) < 0)
+			goto clock_error;
+		if (elapsed_seconds(&start, &before) >= (double)seconds)
+			break;
+		status = exchange_packet(fd, completed, true);
+		if (status.result == PACKET_INTERRUPTED)
+			break;
+		switch (status.result) {
+		case PACKET_OK:
+			if (clock_gettime(CLOCK_MONOTONIC, &after) < 0)
+				goto clock_error;
+			latency = elapsed_seconds(&before, &after);
+			if (!completed || latency < latency_min)
+				latency_min = latency;
+			if (latency > latency_max)
+				latency_max = latency;
+			latency_sum += latency;
+			++completed;
+			continue;
+		case PACKET_IO:
+			if (status.error == ETIMEDOUT || status.error == ETIME)
+				++timeouts;
+			else
+				++io_errors;
+			fprintf(stderr, "Transfer %lu: %s: %s\n", completed + 1,
+				status.operation, strerror(status.error));
+			break;
+		case PACKET_SHORT_WRITE:
+			++short_writes;
+			fprintf(stderr, "Transfer %lu: short write (%zd bytes)\n",
+				completed + 1, status.size);
+			break;
+		case PACKET_SHORT_READ:
+			++short_reads;
+			fprintf(stderr, "Transfer %lu: short read (%zd bytes)\n",
+				completed + 1, status.size);
+			break;
+		case PACKET_MISMATCH:
+			++mismatches;
+			fprintf(stderr, "Transfer %lu: payload mismatch\n", completed + 1);
+			break;
+		case PACKET_INTERRUPTED:
+			break;
+		}
+		failed = true;
+		break;
+	}
+	if (clock_gettime(CLOCK_MONOTONIC, &after) < 0)
+		goto clock_error;
+	elapsed = elapsed_seconds(&start, &after);
+	printf("%s: %lu completed round trips in %.3f s, %llu bytes each direction, "
+	       "%.2f KiB/s each direction\n",
+	       failed ? "FAIL" : stop_signal ? "INTERRUPTED" : "PASS",
+	       completed, elapsed, (unsigned long long)completed * PACKET_SIZE,
+	       elapsed > 0 ? (double)completed * PACKET_SIZE / (1024.0 * elapsed) : 0.0);
+	if (completed)
+		printf("Round-trip latency (min/mean/max): %.3f / %.3f / %.3f ms\n",
+		       latency_min * 1000.0, latency_sum * 1000.0 / (double)completed,
+		       latency_max * 1000.0);
+	else
+		puts("Round-trip latency: unavailable (no verified transfers)");
+	printf("Errors: timeouts=%u short_writes=%u short_reads=%u mismatches=%u io=%u\n",
+	       timeouts, short_writes, short_reads, mismatches, io_errors);
+	if (fflush(stdout) == EOF && !stop_signal)
+		return EXIT_FAILURE;
+	return failed ? EXIT_FAILURE : stop_signal ? 128 + stop_signal : EXIT_SUCCESS;
+
+clock_error:
+	perror("loopback-endurance: clock");
+	return EXIT_FAILURE;
 }
 
 static bool wait_ms(unsigned long ms, const char *context)
@@ -432,13 +567,14 @@ static void usage(const char *program)
 	fprintf(stderr, "Usage:\n"
 		"  %s doctor\n"
 		"  %s DEVICE loopback [ITERATIONS]\n"
+		"  %s DEVICE loopback-endurance SECONDS\n"
 		"  %s DEVICE switches\n"
 		"  %s DEVICE watch-switches [POLL_MS]\n"
 		"  %s DEVICE bargraph [MASK]\n"
 		"  %s DEVICE seven-segment [MASK]\n"
 		"  %s DEVICE led-test\n"
 		"  %s DEVICE led-walk\n",
-		program, program, program, program, program, program, program, program);
+		program, program, program, program, program, program, program, program, program);
 }
 
 int main(int argc, char **argv)
@@ -446,7 +582,7 @@ int main(int argc, char **argv)
 	unsigned long request = 0, number = DEFAULT_ITERATIONS;
 	int fd, result, mode = O_RDONLY;
 	const char *command;
-	bool set_led, test_leds = false, guided = false, watch = false;
+	bool set_led, test_leds = false, guided = false, watch = false, endurance = false;
 	__u8 value;
 
 	if (argc == 2 && !strcmp(argv[1], "--help")) {
@@ -464,6 +600,11 @@ int main(int argc, char **argv)
 		mode = O_RDWR;
 		if (argc == 4 && (parse_number(argv[3], MAX_ITERATIONS, &number) || !number))
 			goto invalid;
+	} else if (!strcmp(command, "loopback-endurance")) {
+		if (argc != 4 || parse_number(argv[3], MAX_ENDURANCE_SECONDS, &number) || !number)
+			goto invalid;
+		endurance = true;
+		mode = O_RDWR;
 	} else if (!strcmp(command, "switches") && argc == 3) {
 		request = OSRFX2_GET_SWITCHES;
 	} else if (!strcmp(command, "watch-switches")) {
@@ -504,6 +645,8 @@ int main(int argc, char **argv)
 		result = watch_switches(fd, number);
 	} else if (test_leds) {
 		result = led_test(fd, guided);
+	} else if (endurance) {
+		result = loopback_endurance(fd, number);
 	} else if (!request) {
 		result = loopback(fd, number);
 	} else {

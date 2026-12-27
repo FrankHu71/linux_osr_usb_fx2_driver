@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `fx2-test loopback-endurance` for timed USB soak tests with throughput,
+  latency, and error reporting.
 - Added `fx2-test doctor` for read-only USB, driver, and device access diagnostics.
 - Added `fx2-test led-walk` for guided, individual LED checks with separate
   visual and hardware failures and restoration of the original masks.
