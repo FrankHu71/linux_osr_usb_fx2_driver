@@ -72,6 +72,11 @@ USBIP_DIR_IN = 1
 USB_SPEED_HIGH = 3
 URB_ZERO_PACKET = 0x0040
 
+# Limits that keep a misbehaving USB/IP client from exhausting memory.
+MAX_TRANSFER = 1 << 20
+MAX_PENDING_URBS = 1024
+MAX_PENDING_BYTES = 16 << 20
+
 ESTALL = -errno.EPIPE
 EUNLINKED = -errno.ECONNRESET
 EOVERFLOW = -errno.EOVERFLOW
@@ -267,19 +272,24 @@ class Fx2Device:
         self._send(header, data if urb.direction == USBIP_DIR_IN else b"")
 
     def submit(self, conn, urb):
+        """Queue or complete one URB. Returns False if the client must be dropped."""
         with self.lock:
             if self.conn is not conn:
-                return
+                return False
             ep = urb.ep | (0x80 if urb.direction == USBIP_DIR_IN else 0)
             if urb.ep == 0:
                 self._control(urb)
-                return
+                return True
             if ep not in (EP_INTERRUPT_IN, EP_BULK_OUT, EP_BULK_IN) or not self.configuration:
                 self._complete(urb, -errno.ENODEV if not self.configuration else ESTALL)
-                return
+                return True
             if ep in self.halted:
                 self._complete(urb, ESTALL)
-                return
+                return True
+            if (len(self.pending) >= MAX_PENDING_URBS or
+                    sum(u.length for u in self.pending.values()) + urb.length > MAX_PENDING_BYTES):
+                self.log("client queued too many transfers; disconnecting")
+                return False
             urb.endpoint = ep
             if ep == EP_BULK_OUT:
                 data = urb.data
@@ -295,6 +305,7 @@ class Fx2Device:
                 self.reports.clear()
                 self.reports.extend([self.switches, self.switches])
             self._pump()
+            return True
 
     def unlink(self, conn, seqnum, target):
         with self.lock:
@@ -506,13 +517,18 @@ class Simulator:
                     flags, length, _start, packets, _interval = struct.unpack(
                         ">Iiiii", header[20:40])
                     setup = header[40:48]
+                    if not 0 <= length <= MAX_TRANSFER or packets not in (0, -1):
+                        # The FX2 has no isochronous endpoints, and no driver
+                        # here sends transfers anywhere near this size.
+                        self.log(f"rejecting URB (length {length}, {packets} iso packets); "
+                                 "disconnecting")
+                        break
                     data = b""
                     if direction != USBIP_DIR_IN and length > 0:
                         data = recv_exact(conn, length)
-                    if packets not in (0, -1, 0xFFFFFFFF):
-                        recv_exact(conn, 16 * packets)
-                    self.device.submit(conn, Urb(seqnum, ep, direction, max(length, 0),
-                                           flags, setup, data))
+                    urb = Urb(seqnum, ep, direction, length, flags, setup, data)
+                    if not self.device.submit(conn, urb):
+                        break
                 elif command == CMD_UNLINK:
                     target, = struct.unpack(">I", header[20:24])
                     self.device.unlink(conn, seqnum, target)
