@@ -553,7 +553,7 @@ class Simulator:
 
     Front ends (the terminal console, 'ctl', fx2simgui.py) use only:
     subscribe(), snapshot(), set_switches(), flip(), unplug(), plug(),
-    attach_command(), start(), stop(), stopped, and shutdown().
+    attach_command(), start(), stop(), stopped, shutdown(), and busid.
     """
 
     def __init__(self, args):
@@ -929,6 +929,13 @@ def byte(text):
     return value
 
 
+def tcp_port(text):
+    value = int(text, 10)
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError("expected a TCP port from 1 to 65535")
+    return value
+
+
 def busid(text):
     parts = text.split("-")
     if len(parts) != 2 or not all(part.isdigit() for part in parts):
@@ -943,9 +950,9 @@ def parse_args(argv):
                "show the LEDs, or unplug the board.")
     parser.add_argument("--host", default="127.0.0.1",
                         help="address for the USB/IP server (default 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=3240,
+    parser.add_argument("--port", type=tcp_port, default=3240,
                         help="USB/IP TCP port (default 3240, the usbip default)")
-    parser.add_argument("--control-port", type=int, default=3241,
+    parser.add_argument("--control-port", type=tcp_port, default=3241,
                         help="local control port for 'ctl' commands (default 3241)")
     parser.add_argument("--busid", type=busid, default="1-1",
                         help="busid to export (default 1-1)")
@@ -965,7 +972,7 @@ def parse_args(argv):
         ctl = argparse.ArgumentParser(prog="fx2sim.py ctl",
                                       description="Send one command to a running simulator.",
                                       epilog=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-        ctl.add_argument("--control-port", type=int, default=3241)
+        ctl.add_argument("--control-port", type=tcp_port, default=3241)
         ctl.add_argument("words", nargs="*", help="command, for example: flip 0")
         return ctl.parse_args(argv[1:]), True
     args = parser.parse_args(argv)
