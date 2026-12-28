@@ -371,7 +371,11 @@ class Fx2Device:
         if result is None:
             self._complete(urb, ESTALL)
         elif urb.direction == USBIP_DIR_IN:
-            self._complete(urb, 0, bytes(result[:length]))
+            reply = bytes(result[:length])
+            if len(reply) > urb.length:
+                self._complete(urb, EOVERFLOW, reply[:urb.length])
+            else:
+                self._complete(urb, 0, reply)
         else:
             urb.done = len(urb.data)
             self._complete(urb, 0)
