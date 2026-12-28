@@ -407,7 +407,10 @@ class Fx2Device:
             if index != 0 or value != 0:
                 return None
             self.halted.clear()
+            self.fifo.clear()
+            self.reports.clear()
             self.report_fresh = True
+            self._fail_pending(-errno.ESHUTDOWN)
             return b""
         if request_type == 0x02 and request in (1, 3) and value == 0:
             if index not in (EP_INTERRUPT_IN, EP_BULK_OUT, EP_BULK_IN):
@@ -418,6 +421,10 @@ class Fx2Device:
                 self.halted.add(index)
                 for urb in [u for u in self.pending.values() if u.endpoint == index]:
                     self._complete(urb, ESTALL, bytes(urb.received))
+                if index == EP_INTERRUPT_IN:
+                    # Polling stopped; restart with the current mask, not old reports.
+                    self.reports.clear()
+                    self.report_fresh = True
             return b""
         if request_type == 0x00 and request in (1, 3):
             return b""
@@ -561,7 +568,10 @@ class Simulator:
             if name == "state":
                 return self.device.state()
             if name == "switches" and len(rest) == 1:
-                self.device.set_switches(int(rest[0], 0))
+                mask = int(rest[0], 0)
+                if not 0 <= mask <= 0xFF:
+                    return "error: switch mask must be 0x00-0xff"
+                self.device.set_switches(mask)
                 return self.device.state()
             if name == "flip" and rest:
                 bits = [int(bit, 0) for bit in rest]
