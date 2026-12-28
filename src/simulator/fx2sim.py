@@ -17,7 +17,6 @@ import argparse
 import collections
 import errno
 import os
-import queue
 import shutil
 import signal
 import socket
@@ -109,6 +108,68 @@ class Urb:
         self.packets = collections.deque()
 
 
+class ReplyWriter:
+    """Send USB/IP replies from a thread so a slow peer never blocks the device.
+
+    send() never blocks. If the peer stops reading and more than LIMIT bytes
+    of replies pile up, the connection is shut down, which unplugs the board.
+    """
+
+    LIMIT = 8 << 20
+
+    def __init__(self, conn, log):
+        self.conn = conn
+        self.log = log
+        self.cond = threading.Condition()
+        self.items = collections.deque()
+        self.size = 0
+        self.closed = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def send(self, message):
+        with self.cond:
+            if self.closed:
+                return
+            if self.size + len(message) > self.LIMIT:
+                self.log("client stopped reading replies; disconnecting")
+                self._abort()
+                return
+            self.items.append(message)
+            self.size += len(message)
+            self.cond.notify()
+
+    def close(self):
+        with self.cond:
+            self.closed = True
+            self.items.clear()
+            self.cond.notify()
+
+    def _abort(self):
+        self.closed = True
+        self.items.clear()
+        self.cond.notify()
+        try:
+            self.conn.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _run(self):
+        while True:
+            with self.cond:
+                while not self.items and not self.closed:
+                    self.cond.wait()
+                if self.closed:
+                    return
+                message = self.items.popleft()
+                self.size -= len(message)
+            try:
+                self.conn.sendall(message)
+            except OSError:
+                with self.cond:
+                    self._abort()
+                return
+
+
 class Fx2Device:
     """Board state plus the USB/IP connection that is currently importing it."""
 
@@ -165,34 +226,15 @@ class Fx2Device:
                 return False
             self._reset_usb_state()
             self.conn = conn
-            # Replies go through a per-connection writer thread so a peer
-            # that stops reading cannot block callers holding the lock.
-            self.outq = queue.Queue()
-            threading.Thread(target=self._writer, args=(conn, self.outq),
-                             daemon=True).start()
+            self.outq = ReplyWriter(conn, self.log)
             return True
-
-    @staticmethod
-    def _writer(conn, outq):
-        while True:
-            message = outq.get()
-            if message is None:
-                return
-            try:
-                conn.sendall(message)
-            except OSError:
-                try:
-                    conn.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                return
 
     def detach(self, conn):
         with self.lock:
             if self.conn is not conn:
                 return
             self.conn = None
-            self.outq.put(None)
+            self.outq.close()
             self.outq = None
             self._reset_usb_state()
         try:
@@ -211,7 +253,11 @@ class Fx2Device:
         return True
 
     def _send(self, header, payload=b""):
-        self.outq.put(header + payload)
+        self.outq.send(header + payload)
+
+    def _fail_pending(self, status):
+        for urb in list(self.pending.values()):
+            self._complete(urb, status, bytes(urb.received))
 
     def _complete(self, urb, status, data=b""):
         self.pending.pop(urb.seqnum, None)
@@ -336,8 +382,7 @@ class Fx2Device:
             self.fifo.clear()
             self.reports.clear()
             self.report_fresh = True
-            for urb in [u for u in self.pending.values() if u.ep != 0]:
-                self._complete(urb, -errno.ESHUTDOWN)
+            self._fail_pending(-errno.ESHUTDOWN)
             return b""
         if request_type == 0x80 and request == 8:
             return bytes([self.configuration])
@@ -367,6 +412,7 @@ class Fx2Device:
             return b""
         if request_type == 0x23 and request == 3 and value == 4:
             # usbip forwards a hub port reset as this request.
+            self._fail_pending(-errno.ESHUTDOWN)
             self._reset_usb_state()
             self.log("port reset")
             return b""
