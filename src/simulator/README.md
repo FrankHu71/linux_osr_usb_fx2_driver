@@ -103,6 +103,58 @@ python3 src/simulator/fx2sim.py ctl state
 The control port is `127.0.0.1:3241`. Change it with `--control-port` on
 both the simulator and `ctl`. `ctl` exits with status 1 if the command fails.
 
+## Use the front panel (GUI)
+
+`fx2simgui.py` runs the same simulator in a window that looks like the board.
+It needs Tkinter, which is part of the Python standard library but packaged
+separately on Ubuntu:
+
+```sh
+sudo apt install python3-tk
+python3 src/simulator/fx2simgui.py
+```
+
+Then attach it exactly as above (`sudo usbip attach -r 127.0.0.1 -b 1-1`).
+The window shows:
+
+- **Seven-segment display**: drawn from the raw mask with the board's segment
+  wiring, including the decimal point, with the hex value and decoded digit.
+- **Bar graph**: LEDs 1-8 (bits 0-7) and the hex mask.
+- **DIP switches**: click a switch, or press keys `1`-`8`, to flip SW1-SW8
+  (bits 0-7). A switch drawn up reads as 1. Each click sends one interrupt
+  report, like `ctl flip`.
+- **Attach state**, **Unplug** and **Plug in** buttons (Plug in runs
+  `usbip attach` and needs root or passwordless `sudo`), and the simulator log.
+
+`fx2simgui.py` accepts the same options as `fx2sim.py`, and `fx2sim.py ctl ...`
+still works while the window is open. Close the window, press Ctrl+C in its
+terminal, or send `ctl quit` to unplug the board and stop.
+
+`fx2sim.py` is the engine and `fx2simgui.py` is only a view. The view
+subscribes to the engine's `BoardState` snapshots and log lines and calls its
+public actions (`flip`, `set_switches`, `unplug`, `plug`). It never touches the
+engine's internal state. A different front end, such as a web page, can use
+the same API:
+
+```python
+sim = fx2sim.Simulator(args)
+sim.subscribe(on_state=print, on_log=print)  # callbacks run on engine threads
+sim.start(console=False)
+sim.flip(0)                                   # toggle SW1 (bit 0)
+print(sim.snapshot().bargraph)
+```
+
+A short demo with the window open and the board attached:
+
+```sh
+make -C src/labs
+sudo rmmod osrfx2 2>/dev/null
+sudo insmod src/labs/lab7.ko     # click switches: the bar graph follows them
+sudo rmmod lab7
+sudo insmod src/labs/lab10.ko    # the display counts 0-9
+sudo rmmod lab10
+```
+
 ## Test disconnect and reconnect
 
 `unplug` closes the USB/IP connection, which the kernel treats as a physical
