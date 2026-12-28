@@ -2,7 +2,8 @@
 
 - Put the kernel module, Kbuild files, and shared ioctl header in `src/`.
   Put the userspace hardware exerciser in `tests/`. Put the Python USB/IP
-  board simulator in `src/simulator/` (standard library only).
+  board simulator and its Tkinter front panel (`fx2gui.py`) in
+  `src/simulator/` (standard library only).
 - Keep `src/osrfx2_ioctl.h` as the single definition of the ABI. Preserve
   ioctl numbers, payload sizes, and device names unless a change explicitly
   calls for a compatibility break.

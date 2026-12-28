@@ -692,31 +692,46 @@ class Simulator:
         except (OSError, ValueError, AttributeError):
             return False
 
-    def run(self):
-        servers = []
+    def start(self, console=True):
+        """Open the listeners and start serving in background threads."""
+        self.servers = []
         try:
             usbip = socket.create_server((self.args.host, self.args.port), reuse_port=False)
-            servers.append(usbip)
+            self.servers.append(usbip)
             control = socket.create_server(("127.0.0.1", self.args.control_port))
-            servers.append(control)
+            self.servers.append(control)
         except OSError as err:
+            for server in self.servers:
+                server.close()
             sys.exit(f"fx2sim: cannot listen: {err}")
         threading.Thread(target=self.serve_usbip, args=(usbip,), daemon=True).start()
         threading.Thread(target=self.serve_control, args=(control,), daemon=True).start()
         self.log(f"OSR USB-FX2 (0547:1002) exported as busid {self.busid} on "
                  f"{self.args.host}:{self.args.port}; control on 127.0.0.1:{self.args.control_port}")
         self.log(self.device.state())
-        port_option = "" if self.args.port == 3240 else f" --tcp-port {self.args.port}"
-        self.log(f"plug it in with: sudo usbip{port_option} attach -r "
-                 f"{self.args.attach_host or self.args.host} -b {self.busid}")
+        self.log(f"plug it in with: {self.attach_command()}")
         if self.args.attach:
             self.log(self.plug())
-        if self.console_allowed():
+        if console and self.console_allowed():
             if sys.stdin.isatty():
                 self.log("type 'help' for commands")
             # A closed stdin (for example under nohup) just ends the console;
             # the simulator keeps serving until 'quit', Ctrl+C, or SIGTERM.
             threading.Thread(target=self.console, daemon=True).start()
+
+    def attach_command(self):
+        port_option = "" if self.args.port == 3240 else f" --tcp-port {self.args.port}"
+        return (f"sudo usbip{port_option} attach -r "
+                f"{self.args.attach_host or self.args.host} -b {self.busid}")
+
+    def shutdown(self):
+        self.stopping.set()
+        self.device.unplug()
+        for server in self.servers:
+            server.close()
+
+    def run(self):
+        self.start()
         signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
         try:
             while not self.stopping.wait(0.5):
@@ -724,9 +739,7 @@ class Simulator:
         except KeyboardInterrupt:
             pass
         finally:
-            self.device.unplug()
-            for server in servers:
-                server.close()
+            self.shutdown()
 
 
 HELP = """commands:

@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Front panel for the OSR USB-FX2 simulator.
+
+Runs the same simulator as fx2sim.py and shows the board in a window: the
+bar graph and seven-segment display update as drivers write them, and
+clicking a DIP switch changes the switch mask (with an interrupt report),
+just like 'fx2sim.py ctl flip'.
+
+    python3 src/simulator/fx2gui.py
+    sudo modprobe vhci-hcd
+    sudo usbip attach -r 127.0.0.1 -b 1-1
+
+It accepts the same options as fx2sim.py, and 'fx2sim.py ctl ...' still works
+while the window is open. Needs Tkinter (on Ubuntu: sudo apt install python3-tk).
+"""
+
+import os
+import queue
+import signal
+import sys
+import threading
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fx2sim  # noqa: E402
+
+try:
+    import tkinter as tk
+    from tkinter import scrolledtext
+except ImportError:
+    sys.exit("fx2gui: Tkinter is not installed (on Ubuntu: sudo apt install python3-tk)")
+
+BOARD = "#1f3b2d"
+PANEL = "#16291f"
+TEXT = "#e8efe9"
+MUTED = "#9db5a6"
+SEG_ON, SEG_OFF = "#ff3b30", "#3a1d1b"
+BAR_ON, BAR_OFF = "#4cff6a", "#1c3522"
+DIP_BODY, DIP_SLOT, DIP_KNOB = "#c62828", "#f5f5f5", "#424242"
+POLL_MS = 40
+
+
+class GuiSimulator(fx2sim.Simulator):
+    """The simulator, with log lines also sent to the window."""
+
+    def __init__(self, args):
+        self.log_queue = queue.Queue()
+        super().__init__(args)
+
+    def log(self, message):
+        super().log(message)
+        self.log_queue.put(message)
+
+
+class SevenSegment(tk.Canvas):
+    """One digit drawn from the raw mask, using the board's segment wiring."""
+
+    L, T, X, Y = 84, 16, 34, 22
+
+    def __init__(self, parent):
+        super().__init__(parent, width=170, height=230, bg=PANEL, highlightthickness=0)
+        L, T, X, Y = self.L, self.T, self.X, self.Y
+        origins = {
+            "a": ("h", X, Y), "g": ("h", X, Y + L), "d": ("h", X, Y + 2 * L),
+            "f": ("v", X, Y), "b": ("v", X + L, Y),
+            "e": ("v", X, Y + L), "c": ("v", X + L, Y + L),
+        }
+        self.items = {}
+        for name, (kind, x, y) in origins.items():
+            self.items[name] = self.create_polygon(self._segment(kind, x, y), fill=SEG_OFF,
+                                                   outline=PANEL, width=2)
+        r = T * 0.55
+        dx, dy = X + L + T + 6, Y + 2 * L
+        self.items["."] = self.create_oval(dx - r, dy - r, dx + r, dy + r, fill=SEG_OFF, outline="")
+
+    def _segment(self, kind, x, y):
+        L, h = self.L, self.T / 2
+        if kind == "h":
+            return [x, y, x + h, y - h, x + L - h, y - h, x + L, y, x + L - h, y + h, x + h, y + h]
+        return [x, y, x + h, y + h, x + h, y + L - h, x, y + L, x - h, y + L - h, x - h, y + h]
+
+    def show(self, mask):
+        for bit, name in enumerate(fx2sim.SEGMENT_BITS):
+            self.itemconfigure(self.items[name], fill=SEG_ON if mask & (1 << bit) else SEG_OFF)
+
+
+class BarGraph(tk.Canvas):
+    W, H, GAP, X, Y = 26, 90, 10, 14, 14
+
+    def __init__(self, parent):
+        width = 2 * self.X + 8 * self.W + 7 * self.GAP
+        super().__init__(parent, width=width, height=self.H + 50, bg=PANEL, highlightthickness=0)
+        self.leds = []
+        for bit in range(8):
+            x = self.X + bit * (self.W + self.GAP)
+            self.leds.append(self.create_rectangle(x, self.Y, x + self.W, self.Y + self.H,
+                                                   fill=BAR_OFF, outline=""))
+            self.create_text(x + self.W / 2, self.Y + self.H + 12, text=str(bit + 1),
+                             fill=TEXT, font=("TkDefaultFont", 10, "bold"))
+            self.create_text(x + self.W / 2, self.Y + self.H + 28, text=f"b{bit}",
+                             fill=MUTED, font=("TkDefaultFont", 8))
+
+    def show(self, mask):
+        for bit, led in enumerate(self.leds):
+            self.itemconfigure(led, fill=BAR_ON if mask & (1 << bit) else BAR_OFF)
+
+
+class DipSwitches(tk.Canvas):
+    W, H, GAP, X, Y = 26, 64, 10, 20, 22
+
+    def __init__(self, parent, on_toggle):
+        width = 2 * self.X + 8 * self.W + 7 * self.GAP
+        super().__init__(parent, width=width, height=self.H + 70, bg=PANEL,
+                         highlightthickness=0, cursor="hand2")
+        self.on_toggle = on_toggle
+        self.create_rectangle(self.X - 10, self.Y - 12, width - self.X + 10, self.Y + self.H + 12,
+                              fill=DIP_BODY, outline="")
+        self.knobs = []
+        self.values = []
+        for bit in range(8):
+            x = self.X + bit * (self.W + self.GAP)
+            tag = f"sw{bit}"
+            self.create_rectangle(x, self.Y, x + self.W, self.Y + self.H, fill=DIP_SLOT,
+                                  outline="", tags=tag)
+            self.knobs.append(self.create_rectangle(0, 0, 0, 0, fill=DIP_KNOB, outline="", tags=tag))
+            self.values.append(self.create_text(x + self.W / 2, self.Y + self.H + 24, text="",
+                                                fill=TEXT, font=("TkDefaultFont", 10, "bold")))
+            self.create_text(x + self.W / 2, self.Y + self.H + 42, text=f"SW{bit + 1}",
+                             fill=MUTED, font=("TkDefaultFont", 8))
+            self.tag_bind(tag, "<Button-1>", lambda _e, b=bit: self.on_toggle(b))
+
+    def show(self, mask):
+        for bit, knob in enumerate(self.knobs):
+            x = self.X + bit * (self.W + self.GAP)
+            on = bool(mask & (1 << bit))
+            top = self.Y + 4 if on else self.Y + self.H / 2
+            self.coords(knob, x + 4, top, x + self.W - 4, top + self.H / 2 - 4)
+            self.itemconfigure(self.values[bit], text="1" if on else "0")
+
+
+class FrontPanel:
+    def __init__(self, root, sim):
+        self.root = root
+        self.sim = sim
+        self.shown = None
+        root.title("OSR USB-FX2 simulator")
+        root.configure(bg=BOARD)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+        header = tk.Frame(root, bg=BOARD)
+        header.pack(fill="x", padx=14, pady=(12, 4))
+        tk.Label(header, text="OSR USB-FX2  (0547:1002)", bg=BOARD, fg=TEXT,
+                 font=("TkDefaultFont", 14, "bold")).pack(side="left")
+        tk.Button(header, text="Plug in", command=self.plug).pack(side="right", padx=(6, 0))
+        tk.Button(header, text="Unplug", command=self.unplug).pack(side="right")
+        self.status = tk.Label(root, bg=BOARD, fg=MUTED, anchor="w", justify="left",
+                               font=("TkDefaultFont", 10))
+        self.status.pack(fill="x", padx=14)
+
+        body = tk.Frame(root, bg=BOARD)
+        body.pack(padx=14, pady=8)
+        seg_box = self._box(body, "Seven-segment display")
+        seg_box.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(0, 10))
+        self.segment = SevenSegment(seg_box)
+        self.segment.pack(padx=8)
+        self.segment_text = self._value(seg_box)
+
+        bar_box = self._box(body, "Bar graph  (LED 1 = bit 0)")
+        bar_box.grid(row=0, column=1, sticky="ew")
+        self.bargraph = BarGraph(bar_box)
+        self.bargraph.pack(padx=8)
+        self.bargraph_text = self._value(bar_box)
+
+        dip_box = self._box(body, "DIP switches  (click to flip; SW1 = bit 0, up = 1)")
+        dip_box.grid(row=1, column=1, sticky="ew", pady=(10, 0))
+        self.switches = DipSwitches(dip_box, self.flip)
+        self.switches.pack(padx=8)
+        self.switches_text = self._value(dip_box)
+
+        self.log_view = scrolledtext.ScrolledText(root, height=8, bg="#0d1a12", fg=MUTED,
+                                             insertbackground=TEXT, relief="flat",
+                                             font=("TkFixedFont", 9), state="disabled")
+        self.log_view.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        for key in range(1, 9):
+            root.bind(str(key), lambda _e, b=key - 1: self.flip(b))
+        self.poll()
+
+    def _box(self, parent, title):
+        return tk.LabelFrame(parent, text=title, bg=PANEL, fg=TEXT, bd=1, relief="solid",
+                             labelanchor="n", font=("TkDefaultFont", 10, "bold"), padx=4, pady=6)
+
+    def _value(self, parent):
+        label = tk.Label(parent, bg=PANEL, fg=TEXT, font=("TkFixedFont", 11))
+        label.pack(pady=(2, 0))
+        return label
+
+    def flip(self, bit):
+        reply = self.sim.command(f"flip {bit}")
+        if reply.startswith("error:"):
+            self.sim.log(reply)
+        self.poll(reschedule=False)
+
+    def unplug(self):
+        if not self.sim.device.unplug():
+            self.sim.log("not attached")
+
+    def plug(self):
+        def attach():
+            reply = self.sim.plug()
+            self.sim.log(reply if reply.startswith("error:") else "attached with usbip")
+        threading.Thread(target=attach, daemon=True).start()
+
+    def close(self):
+        self.sim.shutdown()
+        self.root.destroy()
+
+    def poll(self, reschedule=True):
+        if self.sim.stopping.is_set():
+            self.close()
+            return
+        device = self.sim.device
+        with device.lock:
+            state = (device.switches, device.segment, device.bargraph,
+                     device.conn is not None, device.configuration)
+        if state != self.shown:
+            self.shown = state
+            switches, segment, bargraph, attached, configuration = state
+            self.segment.show(segment)
+            self.segment_text.configure(text=fx2sim.describe_segments(segment))
+            self.bargraph.show(bargraph)
+            self.bargraph_text.configure(text=fx2sim.describe_bargraph(bargraph))
+            self.switches.show(switches)
+            self.switches_text.configure(text=f"0x{switches:02x}")
+            if attached:
+                self.status.configure(text=f"Attached over USB/IP as bus ID {self.sim.busid} "
+                                           f"(configuration {configuration})", fg=BAR_ON)
+            else:
+                self.status.configure(text="Not attached. Plug in with:  "
+                                           + self.sim.attach_command(), fg="#ffcc66")
+        self._drain_log()
+        if reschedule:
+            self.root.after(POLL_MS, self.poll)
+
+    def _drain_log(self):
+        lines = []
+        while True:
+            try:
+                lines.append(self.sim.log_queue.get_nowait())
+            except queue.Empty:
+                break
+        if lines:
+            self.log_view.configure(state="normal")
+            self.log_view.insert("end", "".join(line + "\n" for line in lines))
+            self.log_view.see("end")
+            self.log_view.configure(state="disabled")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "ctl":
+        sys.exit("fx2gui: use 'fx2sim.py ctl ...' to control a running simulator")
+    args, _ = fx2sim.parse_args(argv)
+    try:
+        root = tk.Tk()
+    except tk.TclError as err:
+        sys.exit(f"fx2gui: cannot open a window ({err}); run fx2sim.py for a terminal-only simulator")
+    sim = GuiSimulator(args)
+    sim.start(console=False)
+    FrontPanel(root, sim)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: sim.stopping.set())
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
