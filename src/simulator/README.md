@@ -105,13 +105,13 @@ both the simulator and `ctl`. `ctl` exits with status 1 if the command fails.
 
 ## Use the front panel (GUI)
 
-`fx2gui.py` runs the same simulator in a window that looks like the board.
+`fx2simgui.py` runs the same simulator in a window that looks like the board.
 It needs Tkinter, which is part of the Python standard library but packaged
 separately on Ubuntu:
 
 ```sh
 sudo apt install python3-tk
-python3 src/simulator/fx2gui.py
+python3 src/simulator/fx2simgui.py
 ```
 
 Then attach it exactly as above (`sudo usbip attach -r 127.0.0.1 -b 1-1`).
@@ -126,9 +126,23 @@ The window shows:
 - **Attach state**, **Unplug** and **Plug in** buttons (Plug in runs
   `usbip attach` and needs root or passwordless `sudo`), and the simulator log.
 
-`fx2gui.py` accepts the same options as `fx2sim.py`, and `fx2sim.py ctl ...`
+`fx2simgui.py` accepts the same options as `fx2sim.py`, and `fx2sim.py ctl ...`
 still works while the window is open. Close the window, press Ctrl+C in its
 terminal, or send `ctl quit` to unplug the board and stop.
+
+`fx2sim.py` is the engine and `fx2simgui.py` is only a view. The view
+subscribes to the engine's `BoardState` snapshots and log lines and calls its
+public actions (`flip`, `set_switches`, `unplug`, `plug`). It never touches the
+engine's internal state. A different front end, such as a web page, can use
+the same API:
+
+```python
+sim = fx2sim.Simulator(args)
+sim.subscribe(on_state=print, on_log=print)  # callbacks run on engine threads
+sim.start(console=False)
+sim.flip(0)                                   # toggle SW1 (bit 0)
+print(sim.snapshot().bargraph)
+```
 
 A short demo with the window open and the board attached:
 

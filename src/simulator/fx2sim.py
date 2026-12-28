@@ -179,6 +179,19 @@ class ReplyWriter:
                 return
 
 
+class BoardState(collections.namedtuple(
+        "BoardState", "switches segment bargraph attached configuration fifo_used fifo_size")):
+    """Immutable snapshot of what a front panel shows."""
+
+    def describe(self):
+        return (f"switches 0x{self.switches:02x}, "
+                f"bar graph {describe_bargraph(self.bargraph)}, "
+                f"seven-segment {describe_segments(self.segment)}, "
+                f"{'attached' if self.attached else 'not attached'}, "
+                f"configuration {self.configuration}, "
+                f"loopback FIFO {self.fifo_used}/{self.fifo_size} packets")
+
+
 class Fx2Device:
     """Board state plus the USB/IP connection that is currently importing it."""
 
@@ -191,6 +204,7 @@ class Fx2Device:
         self.fifo_packets = args.fifo_packets
         self.conn = None
         self.outq = None
+        self.listeners = []
         self._reset_usb_state()
 
     def _reset_usb_state(self):
@@ -200,6 +214,27 @@ class Fx2Device:
         self.reports = collections.deque()
         self.pending = collections.OrderedDict()
         self.report_fresh = True
+
+    # Observers -------------------------------------------------------------
+
+    def subscribe(self, callback):
+        """Call callback(BoardState) after every visible change.
+
+        Callbacks run on simulator threads with the device lock held, so they
+        must return quickly and must not call back into the simulator.
+        """
+        with self.lock:
+            self.listeners.append(callback)
+
+    def snapshot(self):
+        with self.lock:
+            return BoardState(self.switches, self.segment, self.bargraph, self.conn is not None,
+                              self.configuration, len(self.fifo), self.fifo_packets)
+
+    def _changed(self):
+        state = self.snapshot()
+        for callback in self.listeners:
+            callback(state)
 
     # Board controls --------------------------------------------------------
 
@@ -217,15 +252,20 @@ class Fx2Device:
                     self.reports.pop()
                 self.reports.append(mask)
                 self._pump()
+            self._changed()
+
+    def flip_switches(self, bits):
+        """Toggle the given switch bits together (one interrupt report)."""
+        if not all(0 <= bit <= 7 for bit in bits):
+            raise ValueError("switch bits are 0-7")
+        with self.lock:
+            mask = self.switches
+            for bit in bits:
+                mask ^= 1 << bit
+            self.set_switches(mask)
 
     def state(self):
-        with self.lock:
-            return (f"switches 0x{self.switches:02x}, "
-                    f"bar graph {describe_bargraph(self.bargraph)}, "
-                    f"seven-segment {describe_segments(self.segment)}, "
-                    f"{'attached' if self.conn else 'not attached'}, "
-                    f"configuration {self.configuration}, "
-                    f"loopback FIFO {len(self.fifo)}/{self.fifo_packets} packets")
+        return self.snapshot().describe()
 
     # USB/IP connection -----------------------------------------------------
 
@@ -236,6 +276,7 @@ class Fx2Device:
             self._reset_usb_state()
             self.conn = conn
             self.outq = ReplyWriter(conn, self.log)
+            self._changed()
             return True
 
     def detach(self, conn):
@@ -246,6 +287,7 @@ class Fx2Device:
             self.outq.close()
             self.outq = None
             self._reset_usb_state()
+            self._changed()
         try:
             conn.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -405,6 +447,7 @@ class Fx2Device:
             self.reports.clear()
             self.report_fresh = True
             self._fail_pending(-errno.ESHUTDOWN)
+            self._changed()
             return b""
         if request_type == 0x80 and request == 8:
             return bytes([self.configuration])
@@ -444,6 +487,7 @@ class Fx2Device:
             self._fail_pending(-errno.ESHUTDOWN)
             self._reset_usb_state()
             self.log("port reset")
+            self._changed()
             return b""
         if request_type == 0xC0:
             if request == READ_SEVEN_SEG:
@@ -459,11 +503,13 @@ class Fx2Device:
                 if data[0] != self.segment:
                     self.segment = data[0]
                     self.log(f"seven-segment {describe_segments(self.segment)}")
+                    self._changed()
                 return b""
             if request == WRITE_BARGRAPH:
                 if data[0] != self.bargraph:
                     self.bargraph = data[0]
                     self.log(f"bar graph {describe_bargraph(self.bargraph)}")
+                    self._changed()
                 return b""
         return None
 
@@ -485,12 +531,20 @@ def recv_exact(conn, size, deadline=None):
 
 
 class Simulator:
+    """The simulated board, its USB/IP and control servers, and the public API.
+
+    Front ends (the terminal console, 'ctl', fx2simgui.py) use only:
+    subscribe(), snapshot(), set_switches(), flip(), unplug(), plug(),
+    attach_command(), start(), stop(), stopped, and shutdown().
+    """
+
     def __init__(self, args):
         self.args = args
         self.device = Fx2Device(args, self.log)
         self.busid = args.busid
         self.stopping = threading.Event()
         self.print_lock = threading.Lock()
+        self.log_listeners = []
         # Separate pools so USB/IP clients cannot lock out control commands.
         self.usbip_slots = threading.BoundedSemaphore(MAX_CLIENTS)
         self.control_slots = threading.BoundedSemaphore(MAX_CLIENTS)
@@ -498,6 +552,45 @@ class Simulator:
     def log(self, message):
         with self.print_lock:
             print(f"fx2sim: {message}", flush=True)
+            for callback in self.log_listeners:
+                callback(message)
+
+    # Public API for front ends ------------------------------------------------
+
+    def subscribe(self, on_state=None, on_log=None):
+        """Register callbacks for BoardState changes and log lines.
+
+        Callbacks run on simulator threads and must only hand the value off
+        (for example, put it on a queue); they must not block or call back
+        into the simulator.
+        """
+        if on_state:
+            self.device.subscribe(on_state)
+        if on_log:
+            with self.print_lock:
+                self.log_listeners.append(on_log)
+
+    def snapshot(self):
+        return self.device.snapshot()
+
+    def set_switches(self, mask):
+        if not 0 <= mask <= 0xFF:
+            raise ValueError("switch mask must be 0x00-0xff")
+        self.device.set_switches(mask)
+
+    def flip(self, *bits):
+        self.device.flip_switches(bits)
+
+    def unplug(self):
+        """Disconnect the board like pulling the cable. False if not attached."""
+        return self.device.unplug()
+
+    def stop(self):
+        self.stopping.set()
+
+    @property
+    def stopped(self):
+        return self.stopping.is_set()
 
     def usb_device_record(self):
         busnum, devnum = (int(part) for part in self.busid.split("-")[:2])
@@ -605,36 +698,38 @@ class Simulator:
             if name in ("help", "?"):
                 return HELP
             if name == "state":
-                return self.device.state()
+                return self.snapshot().describe()
             if name == "switches" and len(rest) == 1:
                 mask = int(rest[0], 0)
                 if not 0 <= mask <= 0xFF:
                     return "error: switch mask must be 0x00-0xff"
-                self.device.set_switches(mask)
-                return self.device.state()
+                self.set_switches(mask)
+                return self.snapshot().describe()
             if name == "flip" and rest:
                 bits = [int(bit, 0) for bit in rest]
                 if not all(0 <= bit <= 7 for bit in bits):
                     return "error: switch bits are 0-7"
-                with self.device.lock:
-                    mask = self.device.switches
-                    for bit in bits:
-                        mask ^= 1 << bit
-                    self.device.set_switches(mask)
-                return self.device.state()
+                self.flip(*bits)
+                return self.snapshot().describe()
             if name == "unplug":
-                return "unplugged" if self.device.unplug() else "error: not attached"
+                return "unplugged" if self.unplug() else "error: not attached"
             if name == "plug":
                 return self.plug()
             if name == "quit":
-                self.stopping.set()
+                self.stop()
                 return "stopping"
         except ValueError:
             return "error: expected a number such as 0x9a or 3"
         return f"error: unknown command {line.strip()!r} (try 'help')"
 
     def plug(self):
-        if self.device.conn:
+        """Attach with 'usbip attach' (blocks until it finishes); logs and returns the result."""
+        reply = self._plug()
+        self.log(reply)
+        return reply
+
+    def _plug(self):
+        if self.snapshot().attached:
             return "error: already attached"
         usbip = shutil.which("usbip")
         if not usbip:
@@ -692,7 +787,7 @@ class Simulator:
         except (OSError, ValueError, AttributeError):
             return False
 
-    def start(self, console=True):
+    def start(self, console=True, auto_attach=True):
         """Open the listeners and start serving in background threads."""
         self.servers = []
         try:
@@ -710,8 +805,8 @@ class Simulator:
                  f"{self.args.host}:{self.args.port}; control on 127.0.0.1:{self.args.control_port}")
         self.log(self.device.state())
         self.log(f"plug it in with: {self.attach_command()}")
-        if self.args.attach:
-            self.log(self.plug())
+        if auto_attach and self.args.attach:
+            self.plug()
         if console and self.console_allowed():
             if sys.stdin.isatty():
                 self.log("type 'help' for commands")

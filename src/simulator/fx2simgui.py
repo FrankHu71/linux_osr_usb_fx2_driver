@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Front panel for the OSR USB-FX2 simulator.
+"""Front panel (view) for the OSR USB-FX2 simulator.
 
-Runs the same simulator as fx2sim.py and shows the board in a window: the
-bar graph and seven-segment display update as drivers write them, and
-clicking a DIP switch changes the switch mask (with an interrupt report),
-just like 'fx2sim.py ctl flip'.
+fx2sim.py is the engine: it owns the board state and the USB/IP and control
+servers. This file is only a view. It subscribes to the engine's BoardState
+snapshots and log lines, draws them, and turns clicks into engine actions
+(flip, unplug, plug). It never reads or changes engine internals.
 
-    python3 src/simulator/fx2gui.py
+    python3 src/simulator/fx2simgui.py
     sudo modprobe vhci-hcd
     sudo usbip attach -r 127.0.0.1 -b 1-1
 
@@ -27,7 +27,7 @@ try:
     import tkinter as tk
     from tkinter import scrolledtext
 except ImportError:
-    sys.exit("fx2gui: Tkinter is not installed (on Ubuntu: sudo apt install python3-tk)")
+    sys.exit("fx2simgui: Tkinter is not installed (on Ubuntu: sudo apt install python3-tk)")
 
 BOARD = "#1f3b2d"
 PANEL = "#16291f"
@@ -37,19 +37,10 @@ SEG_ON, SEG_OFF = "#ff3b30", "#3a1d1b"
 BAR_ON, BAR_OFF = "#4cff6a", "#1c3522"
 DIP_BODY, DIP_SLOT, DIP_KNOB = "#c62828", "#f5f5f5", "#424242"
 POLL_MS = 40
+LOG_LINES = 1000
 
 
-class GuiSimulator(fx2sim.Simulator):
-    """The simulator, with log lines also sent to the window."""
-
-    def __init__(self, args):
-        self.log_queue = queue.Queue()
-        super().__init__(args)
-
-    def log(self, message):
-        super().log(message)
-        self.log_queue.put(message)
-
+# Widgets: each draws one part of the board from plain values. ---------------
 
 class SevenSegment(tk.Canvas):
     """One digit drawn from the raw mask, using the board's segment wiring."""
@@ -111,7 +102,6 @@ class DipSwitches(tk.Canvas):
         width = 2 * self.X + 8 * self.W + 7 * self.GAP
         super().__init__(parent, width=width, height=self.H + 70, bg=PANEL,
                          highlightthickness=0, cursor="hand2")
-        self.on_toggle = on_toggle
         self.create_rectangle(self.X - 10, self.Y - 12, width - self.X + 10, self.Y + self.H + 12,
                               fill=DIP_BODY, outline="")
         self.knobs = []
@@ -126,7 +116,7 @@ class DipSwitches(tk.Canvas):
                                                 fill=TEXT, font=("TkDefaultFont", 10, "bold")))
             self.create_text(x + self.W / 2, self.Y + self.H + 42, text=f"SW{bit + 1}",
                              fill=MUTED, font=("TkDefaultFont", 8))
-            self.tag_bind(tag, "<Button-1>", lambda _e, b=bit: self.on_toggle(b))
+            self.tag_bind(tag, "<Button-1>", lambda _e, b=bit: on_toggle(b))
 
     def show(self, mask):
         for bit, knob in enumerate(self.knobs):
@@ -137,11 +127,19 @@ class DipSwitches(tk.Canvas):
             self.itemconfigure(self.values[bit], text="1" if on else "0")
 
 
+# The panel: wires engine events into widgets and user input into actions. ---
+
 class FrontPanel:
     def __init__(self, root, sim):
         self.root = root
         self.sim = sim
+        # Engine callbacks run on simulator threads; they only enqueue, and
+        # the Tk thread drains the queue in poll().
+        self.events = queue.Queue()
+        sim.subscribe(on_state=lambda state: self.events.put(("state", state)),
+                      on_log=lambda line: self.events.put(("log", line)))
         self.shown = None
+
         root.title("OSR USB-FX2 simulator")
         root.configure(bg=BOARD)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -177,11 +175,13 @@ class FrontPanel:
         self.switches_text = self._value(dip_box)
 
         self.log_view = scrolledtext.ScrolledText(root, height=8, bg="#0d1a12", fg=MUTED,
-                                             insertbackground=TEXT, relief="flat",
-                                             font=("TkFixedFont", 9), state="disabled")
+                                                  insertbackground=TEXT, relief="flat",
+                                                  font=("TkFixedFont", 9), state="disabled")
         self.log_view.pack(fill="both", expand=True, padx=14, pady=(0, 12))
         for key in range(1, 9):
             root.bind(str(key), lambda _e, b=key - 1: self.flip(b))
+
+        self.render(sim.snapshot())
         self.poll()
 
     def _box(self, parent, title):
@@ -193,81 +193,94 @@ class FrontPanel:
         label.pack(pady=(2, 0))
         return label
 
+    # User actions -> engine ---------------------------------------------------
+
     def flip(self, bit):
-        reply = self.sim.command(f"flip {bit}")
-        if reply.startswith("error:"):
-            self.sim.log(reply)
-        self.poll(reschedule=False)
+        self.sim.flip(bit)
 
     def unplug(self):
-        if not self.sim.device.unplug():
-            self.sim.log("not attached")
+        if not self.sim.unplug():
+            self.append_log(["not attached"])
 
     def plug(self):
-        def attach():
-            reply = self.sim.plug()
-            self.sim.log(reply if reply.startswith("error:") else "attached with usbip")
-        threading.Thread(target=attach, daemon=True).start()
+        # 'usbip attach' can take a while; never block the Tk thread. The
+        # engine logs the result, which arrives here as a log event.
+        threading.Thread(target=self.sim.plug, daemon=True).start()
 
     def close(self):
         self.sim.shutdown()
         self.root.destroy()
 
-    def poll(self, reschedule=True):
-        if self.sim.stopping.is_set():
+    # Engine events -> view ----------------------------------------------------
+
+    def poll(self):
+        if self.sim.stopped:
             self.close()
             return
-        device = self.sim.device
-        with device.lock:
-            state = (device.switches, device.segment, device.bargraph,
-                     device.conn is not None, device.configuration)
-        if state != self.shown:
-            self.shown = state
-            switches, segment, bargraph, attached, configuration = state
-            self.segment.show(segment)
-            self.segment_text.configure(text=fx2sim.describe_segments(segment))
-            self.bargraph.show(bargraph)
-            self.bargraph_text.configure(text=fx2sim.describe_bargraph(bargraph))
-            self.switches.show(switches)
-            self.switches_text.configure(text=f"0x{switches:02x}")
-            if attached:
-                self.status.configure(text=f"Attached over USB/IP as bus ID {self.sim.busid} "
-                                           f"(configuration {configuration})", fg=BAR_ON)
-            else:
-                self.status.configure(text="Not attached. Plug in with:  "
-                                           + self.sim.attach_command(), fg="#ffcc66")
-        self._drain_log()
-        if reschedule:
-            self.root.after(POLL_MS, self.poll)
-
-    def _drain_log(self):
-        lines = []
+        state, lines = None, []
         while True:
             try:
-                lines.append(self.sim.log_queue.get_nowait())
+                kind, value = self.events.get_nowait()
             except queue.Empty:
                 break
-        if lines:
-            self.log_view.configure(state="normal")
-            self.log_view.insert("end", "".join(line + "\n" for line in lines))
-            self.log_view.see("end")
-            self.log_view.configure(state="disabled")
+            if kind == "state":
+                state = value
+            else:
+                lines.append(value)
+        if state is not None:
+            self.render(state)
+        self.append_log(lines)
+        self.root.after(POLL_MS, self.poll)
+
+    def render(self, state):
+        if state == self.shown:
+            return
+        self.shown = state
+        self.segment.show(state.segment)
+        self.segment_text.configure(text=fx2sim.describe_segments(state.segment))
+        self.bargraph.show(state.bargraph)
+        self.bargraph_text.configure(text=fx2sim.describe_bargraph(state.bargraph))
+        self.switches.show(state.switches)
+        self.switches_text.configure(text=f"0x{state.switches:02x}")
+        if state.attached:
+            self.status.configure(text=f"Attached over USB/IP as bus ID {self.sim.busid} "
+                                       f"(configuration {state.configuration})", fg=BAR_ON)
+        else:
+            self.status.configure(text="Not attached. Plug in with:  "
+                                       + self.sim.attach_command(), fg="#ffcc66")
+
+    def append_log(self, lines):
+        if not lines:
+            return
+        self.log_view.configure(state="normal")
+        self.log_view.insert("end", "".join(line + "\n" for line in lines))
+        # Keep a bounded history; Lab 10 alone logs a line per digit.
+        excess = int(self.log_view.index("end-1c").split(".")[0]) - 1 - LOG_LINES
+        if excess > 0:
+            self.log_view.delete("1.0", f"{excess + 1}.0")
+        self.log_view.see("end")
+        self.log_view.configure(state="disabled")
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "ctl":
-        sys.exit("fx2gui: use 'fx2sim.py ctl ...' to control a running simulator")
+        sys.exit("fx2simgui: use 'fx2sim.py ctl ...' to control a running simulator")
     args, _ = fx2sim.parse_args(argv)
     try:
         root = tk.Tk()
     except tk.TclError as err:
-        sys.exit(f"fx2gui: cannot open a window ({err}); run fx2sim.py for a terminal-only simulator")
-    sim = GuiSimulator(args)
-    sim.start(console=False)
-    FrontPanel(root, sim)
+        sys.exit(f"fx2simgui: cannot open a window ({err}); "
+                 "run fx2sim.py for a terminal-only simulator")
+    sim = fx2sim.Simulator(args)
+    panel = FrontPanel(root, sim)  # subscribe before start() so no event is missed
+    # Attach after the window exists, from a worker, so a slow 'usbip attach'
+    # cannot freeze the GUI.
+    sim.start(console=False, auto_attach=False)
+    if args.attach:
+        root.after(0, panel.plug)
     for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: sim.stopping.set())
+        signal.signal(sig, lambda *_: sim.stop())
     root.mainloop()
     return 0
 

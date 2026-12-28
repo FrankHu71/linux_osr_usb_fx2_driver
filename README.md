@@ -36,7 +36,7 @@ sudo usbip attach -r 127.0.0.1 -b 1-1
 ```
 
 For a clickable front panel with the bar graph, seven-segment display, and
-DIP switches, start `python3 src/simulator/fx2gui.py` instead of `fx2sim.py`
+DIP switches, start `python3 src/simulator/fx2simgui.py` instead of `fx2sim.py`
 (see [Use the front panel](src/simulator/README.md#use-the-front-panel-gui)).
 
 Then load the driver and check the device node:

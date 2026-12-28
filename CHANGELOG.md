@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added `src/simulator/fx2gui.py`, a Tkinter front panel for the simulator that
+- Added `src/simulator/fx2simgui.py`, a Tkinter front panel for the simulator that
   shows the bar graph and seven-segment display and has clickable DIP switches.
 - Added `src/simulator/fx2sim.py`, a Python USB/IP simulator of the FX2 board
   with switch, LED, bulk loopback, and unplug support, so the driver, labs, and
