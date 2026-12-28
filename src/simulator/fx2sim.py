@@ -334,7 +334,10 @@ class Fx2Device:
         while progress:
             progress = False
             urb = self._first_pending(EP_INTERRUPT_IN)
-            if urb and self.reports:
+            if urb and urb.length == 0:
+                self._complete(urb, 0)
+                progress = True
+            elif urb and self.reports:
                 report = self.reports.popleft()
                 self._complete(urb, 0, bytes([report])[:urb.length])
                 progress = True
