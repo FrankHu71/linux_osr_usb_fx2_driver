@@ -7,6 +7,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/usb.h>
+#include <linux/wait.h>
 
 #define LAB13_MAX_DEPTH 16
 #define LAB13_DRAIN_TIMEOUT_MS 100
@@ -40,7 +41,7 @@ struct lab13 {
 	unsigned int packet;		/* bytes per URB: one full bulk packet */
 	struct mutex run_lock;		/* one run at a time */
 	struct usb_anchor anchor;	/* every URB of the current run */
-	struct completion done;		/* the last slot of a run has stopped */
+	wait_queue_head_t wait;		/* a run hit an error or its last slot stopped */
 	spinlock_t lock;		/* protects everything below */
 	bool gone;
 	bool unplugged;			/* gone because the board vanished, not unbound */
@@ -68,15 +69,18 @@ static void lab13_fill(u8 *buf, unsigned int len, u32 seq)
 /* Called with lab->lock held. Records the first error of the run. */
 static void lab13_fail(struct lab13 *lab, int error)
 {
-	if (error && !lab->error)
+	if (error && !lab->error) {
 		lab->error = error;
+		/* Wake the writer to cancel the other slots instead of waiting for the timeout. */
+		wake_up(&lab->wait);
+	}
 }
 
 /* Called with lab->lock held when a slot stops for good. */
 static void lab13_slot_stopped(struct lab13 *lab)
 {
 	if (!--lab->active)
-		complete(&lab->done);
+		wake_up(&lab->wait);
 }
 
 /* Called with lab->lock held. Sends the next packet on this slot. */
@@ -198,56 +202,133 @@ static void lab13_set_result(struct lab13 *lab, const char *text)
 	spin_unlock_irq(&lab->lock);
 }
 
+/* Called with lab->lock held. */
+static bool lab13_stopping(struct lab13 *lab)
+{
+	return !lab->active || lab->error;
+}
+
+static bool lab13_check(struct lab13 *lab, bool (*test)(struct lab13 *))
+{
+	bool ret;
+
+	spin_lock_irq(&lab->lock);
+	ret = test(lab);
+	spin_unlock_irq(&lab->lock);
+	return ret;
+}
+
+static bool lab13_idle(struct lab13 *lab)
+{
+	return !lab->active;
+}
+
+static bool lab13_is_gone(struct lab13 *lab)
+{
+	return lab->gone;
+}
+
+static long lab13_jiffies_left(ktime_t deadline)
+{
+	s64 ms = ktime_ms_delta(deadline, ktime_get());
+
+	return ms > 0 ? max_t(long, msecs_to_jiffies(ms), 1) : 0;
+}
+
+static void lab13_drain_done(struct urb *urb)
+{
+	complete(urb->context);
+}
+
 /*
  * A cancelled run (or another program) can leave looped-back packets in the
  * board's small buffer. While it is full the board refuses new OUT packets,
  * and every slot waits for its OUT before reading, so read them away first.
+ * The reads are anchored, so disconnect can cancel them, and they stop on
+ * Ctrl+C or at the run's deadline.
  */
-static int lab13_drain(struct lab13 *lab, u8 *buf)
+static int lab13_drain(struct lab13 *lab, struct urb *urb, u8 *buf, ktime_t deadline)
 {
-	int actual, ret, drained = 0;
+	struct completion done;
+	int drained = 0, ret = 0;
+	long left;
 
 	while (drained < 64) {
-		ret = usb_bulk_msg(lab->usb, lab->in_pipe, buf, lab->packet, &actual,
-				   LAB13_DRAIN_TIMEOUT_MS);
-		if (ret == -ETIMEDOUT)
+		if (lab13_check(lab, lab13_is_gone)) {
+			ret = -ENODEV;
 			break;
-		if (ret)
-			return ret;
-		drained++;
+		}
+		if (!lab13_jiffies_left(deadline)) {
+			ret = -ETIMEDOUT;
+			break;
+		}
+		init_completion(&done);
+		usb_fill_bulk_urb(urb, lab->usb, lab->in_pipe, buf, lab->packet,
+				  lab13_drain_done, &done);
+		usb_anchor_urb(urb, &lab->anchor);
+		ret = usb_submit_urb(urb, GFP_KERNEL);
+		if (ret) {
+			usb_unanchor_urb(urb);
+			break;
+		}
+		left = wait_for_completion_interruptible_timeout(&done,
+				min_t(long, msecs_to_jiffies(LAB13_DRAIN_TIMEOUT_MS),
+				      lab13_jiffies_left(deadline)));
+		if (left <= 0)
+			usb_kill_urb(urb);	/* waits until the URB is finished */
+		if (!urb->status) {
+			drained++;	/* a stale packet, even if it arrived as we gave up */
+			continue;
+		}
+		if (left < 0)
+			ret = -EINTR;
+		else if (!left && (urb->status == -ENOENT || urb->status == -ECONNRESET))
+			ret = 0;	/* nothing more came back: the buffer is empty */
+		else
+			ret = urb->status;
+		break;
 	}
 	if (drained)
 		dev_info(&lab->interface->dev, "discarded %d stale packet(s) before the run\n",
 			 drained);
-	return 0;
+	return ret;
+}
+
+static const char *lab13_why(int ret)
+{
+	switch (ret) {
+	case -EINTR:
+		return "interrupted";
+	case -ETIMEDOUT:
+		return "timed out";
+	case -ENODEV:
+		return "board gone";
+	case -ESHUTDOWN:
+		return "driver unbound";
+	case -EBADMSG:
+		return "data mismatch";
+	default:
+		return "USB error";
+	}
 }
 
 static int lab13_run(struct lab13 *lab, unsigned int depth)
 {
-	struct lab13_slot *slots;
+	ktime_t deadline = ktime_add_ms(ktime_get(), (u64)timeout_s * MSEC_PER_SEC);
 	char text[sizeof(lab->result)];
 	u64 elapsed_us, bytes, latency_sum, latency_max;
+	struct lab13_slot *slots;
 	u32 received, packets;
+	int ret, stop = 0;
 	unsigned int i;
-	long left;
 	ktime_t start;
-	int ret;
+	long left;
 
 	slots = lab13_alloc_slots(lab, depth);
 	if (!slots)
 		return -ENOMEM;
-	ret = lab13_drain(lab, slots[0].in_buf);
-	if (ret) {
-		lab13_free_slots(slots, depth);
-		return ret;
-	}
 
 	spin_lock_irq(&lab->lock);
-	if (lab->gone) {
-		spin_unlock_irq(&lab->lock);
-		lab13_free_slots(slots, depth);
-		return -ENODEV;
-	}
 	lab->packets = div_u64((u64)total_kb * 1024, lab->packet);
 	lab->next_seq = 0;
 	lab->received = 0;
@@ -255,26 +336,47 @@ static int lab13_run(struct lab13 *lab, unsigned int depth)
 	lab->latency_sum_ns = 0;
 	lab->latency_max_ns = 0;
 	lab->active = 0;
-	reinit_completion(&lab->done);
-	start = ktime_get();
-	for (i = 0; i < depth && lab->next_seq < lab->packets && !lab->error; i++) {
-		lab->active++;
-		ret = lab13_send(&slots[i]);
-		if (ret) {
-			lab13_fail(lab, ret);
-			lab->active--;
-		}
-	}
-	if (!lab->active)
-		complete(&lab->done);
 	spin_unlock_irq(&lab->lock);
 
-	left = wait_for_completion_interruptible_timeout(&lab->done, timeout_s * HZ);
-	if (left <= 0) {
-		/* Ctrl+C or timeout: cancel every URB and wait for the slots to stop. */
-		usb_poison_anchored_urbs(&lab->anchor);
-		wait_for_completion(&lab->done);
-		usb_unpoison_anchored_urbs(&lab->anchor);
+	/* The drain borrows slot 0's IN URB; give it back its normal setup afterward. */
+	stop = lab13_drain(lab, slots[0].in, slots[0].in_buf, deadline);
+	usb_fill_bulk_urb(slots[0].in, lab->usb, lab->in_pipe, slots[0].in_buf,
+			  lab->packet, lab13_in_done, &slots[0]);
+
+	start = ktime_get();
+	if (!stop) {
+		spin_lock_irq(&lab->lock);
+		if (lab->gone)
+			stop = -ENODEV;
+		for (i = 0; !stop && i < depth && lab->next_seq < lab->packets && !lab->error; i++) {
+			lab->active++;
+			ret = lab13_send(&slots[i]);
+			if (ret) {
+				lab->active--;
+				lab13_fail(lab, ret);
+			}
+		}
+		spin_unlock_irq(&lab->lock);
+	}
+
+	if (!stop) {
+		left = wait_event_interruptible_timeout(lab->wait,
+				lab13_check(lab, lab13_stopping), lab13_jiffies_left(deadline));
+		if (left < 0)
+			stop = -EINTR;
+		else if (!left)
+			stop = -ETIMEDOUT;
+		spin_lock_irq(&lab->lock);
+		/* Keep the first real error; cancelling below adds its own. */
+		if (lab->error)
+			stop = lab->error;
+		spin_unlock_irq(&lab->lock);
+		if (!lab13_check(lab, lab13_idle)) {
+			/* Ctrl+C, timeout, or an error: cancel every URB and wait for the slots. */
+			usb_poison_anchored_urbs(&lab->anchor);
+			wait_event(lab->wait, lab13_check(lab, lab13_idle));
+			usb_unpoison_anchored_urbs(&lab->anchor);
+		}
 	}
 	elapsed_us = ktime_to_us(ktime_sub(ktime_get(), start));
 
@@ -287,21 +389,14 @@ static int lab13_run(struct lab13 *lab, unsigned int depth)
 		ret = 0;
 	else if (lab->gone)
 		ret = lab->unplugged ? -ENODEV : -ESHUTDOWN;
-	else if (left < 0)
-		ret = -EINTR;
-	else if (!left)
-		ret = -ETIMEDOUT;
 	else
-		ret = lab->error ? lab->error : -EIO;
+		ret = stop ? stop : -EIO;
 	spin_unlock_irq(&lab->lock);
 	lab13_free_slots(slots, depth);
 
 	if (ret) {
 		snprintf(text, sizeof(text), "depth %u: stopped after %u of %u packets (%s)\n",
-			 depth, received, packets,
-			 ret == -EINTR ? "interrupted" : ret == -ETIMEDOUT ? "timed out" :
-			 ret == -ENODEV ? "board gone" : ret == -ESHUTDOWN ? "driver unbound" : ret == -EBADMSG ? "data mismatch" :
-			 "USB error");
+			 depth, received, packets, lab13_why(ret));
 	} else {
 		bytes = (u64)packets * lab->packet;
 		elapsed_us = max_t(u64, elapsed_us, 1);
@@ -389,7 +484,7 @@ static int lab13_probe(struct usb_interface *interface,
 	}
 	mutex_init(&lab->run_lock);
 	init_usb_anchor(&lab->anchor);
-	init_completion(&lab->done);
+	init_waitqueue_head(&lab->wait);
 	spin_lock_init(&lab->lock);
 	strscpy(lab->result, "no run yet\n", sizeof(lab->result));
 	usb_set_intfdata(interface, lab);

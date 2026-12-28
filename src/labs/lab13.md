@@ -186,9 +186,12 @@ they were submitted, so the board always returns them in the expected
 order.
 
 Every URB is added to a `usb_anchor` before it is submitted. The writer
-waits with `wait_for_completion_interruptible_timeout()`. On Ctrl+C or a
-timeout, `usb_poison_anchored_urbs()` cancels every URB in flight and makes
-any further submission fail, so the slots stop. `lab13_disconnect()` does
-the same when the board is unplugged or the module unloads. The driver
-sets `soft_unbind` so that, on unload, the USB core leaves the cancelling
-to `disconnect()`, which can then report why the run stopped.
+waits with `wait_event_interruptible_timeout()` until the last slot stops
+or a slot reports an error. On Ctrl+C, a timeout, or an error,
+`usb_poison_anchored_urbs()` cancels every URB in flight and makes any
+further submission fail, so the slots stop. `lab13_disconnect()` does the
+same when the board is unplugged or the module unloads. The driver sets
+`soft_unbind` so that, on unload, the USB core leaves the cancelling to
+`disconnect()`, which can then report why the run stopped. The reads that
+drain stale packets are anchored too, and the same deadline covers them
+and the run.
