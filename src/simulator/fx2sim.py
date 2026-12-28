@@ -823,6 +823,12 @@ class Simulator:
         self.stopping.set()
         self.device.unplug()
         for server in self.servers:
+            # On Linux, close() alone does not wake a thread blocked in
+            # accept(), which keeps the port bound; shutdown() does.
+            try:
+                server.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             server.close()
 
     def run(self):
