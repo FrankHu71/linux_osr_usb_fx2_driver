@@ -129,6 +129,24 @@ static void osrfx2_switch_complete(struct urb *urb)
 		wake_up_interruptible_all(&fx2->switch_wait);
 }
 
+/*
+ * Like usb_clear_halt(), but with the driver's request timeout instead of
+ * the core's 5 s, because disconnect waits for a running retry.
+ */
+static int osrfx2_clear_switch_halt(struct osrfx2 *fx2)
+{
+	int ret;
+
+	ret = usb_control_msg(fx2->usb, usb_sndctrlpipe(fx2->usb, 0), USB_REQ_CLEAR_FEATURE,
+			      USB_RECIP_ENDPOINT, USB_ENDPOINT_HALT, FX2_INTERRUPT_IN,
+			      NULL, 0, FX2_TIMEOUT_MS);
+	if (ret < 0)
+		return ret;
+	/* Reset the host's data toggle to match the device's. */
+	usb_reset_endpoint(fx2->usb, FX2_INTERRUPT_IN);
+	return 0;
+}
+
 static void osrfx2_switch_retry(struct work_struct *work)
 {
 	struct osrfx2 *fx2 = container_of(to_delayed_work(work), struct osrfx2, switch_retry);
@@ -143,9 +161,8 @@ static void osrfx2_switch_retry(struct work_struct *work)
 	if (ret)
 		return;
 
-	/* Clearing the halt also resets the endpoint's data toggle. */
 	if (stalled)
-		ret = usb_clear_halt(fx2->usb, fx2->switch_urb->pipe);
+		ret = osrfx2_clear_switch_halt(fx2);
 	if (stalled && !ret)
 		dev_info(&fx2->usb->dev, "cleared a stall on the switch endpoint\n");
 	stalled = stalled && ret;
