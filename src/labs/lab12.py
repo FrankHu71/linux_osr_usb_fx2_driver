@@ -5,6 +5,7 @@
 import argparse
 import errno
 import os
+import signal
 import sys
 import time
 
@@ -39,6 +40,15 @@ def seconds(text):
     if not 0 <= value <= 60:
         raise argparse.ArgumentTypeError('must be 0-60')
     return value
+
+
+def say(text):
+    # A closed output pipe (for example, piping into head) must not stop the cleanup.
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        # Send further output to /dev/null so exiting doesn't fail on the closed pipe too.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def read_byte(dev, request):
@@ -84,43 +94,52 @@ def main():
         if e.errno == errno.EACCES:
             sys.exit('Permission denied opening the board. Run with sudo, or add the udev rule from lab12.md.')
         raise
-    detached = False
-    if bound:
-        name = kernel_driver_name(dev)
-        if not args.detach:
-            hint = f'sudo rmmod {name.removeprefix("osrfx2_")}' if name else 'find it with lsusb -t'
-            sys.exit(f'{name or "A kernel driver"} is bound to interface {INTERFACE}. '
-                     f'Unload it ({hint}) or run with --detach.')
-        dev.detach_kernel_driver(INTERFACE)
-        detached = True
-        print(f'Detached kernel driver {name or "(unknown)"} from interface {INTERFACE}')
+    name = kernel_driver_name(dev) if bound else None
+    if bound and not args.detach:
+        hint = f'sudo rmmod {name.removeprefix("osrfx2_")}' if name else 'find it with lsusb -t'
+        sys.exit(f'{name or "A kernel driver"} is bound to interface {INTERFACE}. '
+                 f'Unload it ({hint}) or run with --detach.')
 
+    # Ctrl+C may only end the wait below, so it can never leave the board
+    # changed or its kernel driver unbound. Every USB call has a timeout.
+    ctrl_c = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    detached = False
     saved = None
     try:
+        if bound:
+            dev.detach_kernel_driver(INTERFACE)
+            detached = True
+            say(f'Detached kernel driver {name or "(unknown)"} from interface {INTERFACE}')
         # Claiming the interface keeps a kernel driver from binding while we work.
         usb.util.claim_interface(dev, INTERFACE)
         switches = read_byte(dev, READ_SWITCHES)
         saved = read_byte(dev, READ_BARGRAPH)
-        print(f'Switches: 0x{switches:02x}')
-        print(f'Bar graph: 0x{saved:02x} (saved)')
+        say(f'Switches: 0x{switches:02x}')
+        say(f'Bar graph: 0x{saved:02x} (saved)')
         shown = switches if args.mask is None else args.mask
         write_bargraph(dev, shown)
-        print(f'Bar graph set to 0x{shown:02x} for {args.seconds:g} s (Ctrl+C restores it now)')
+        say(f'Bar graph set to 0x{shown:02x} for {args.seconds:g} s (Ctrl+C restores it now)')
+        signal.signal(signal.SIGINT, ctrl_c)
         try:
             time.sleep(args.seconds)
         except KeyboardInterrupt:
-            print()
+            say('')
+        finally:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
     finally:
         try:
             if saved is not None:
                 write_bargraph(dev, saved)
-                print(f'Restored bar graph 0x{saved:02x}')
+                say(f'Restored bar graph 0x{saved:02x}')
         finally:
-            usb.util.release_interface(dev, INTERFACE)
-            if detached:
-                dev.attach_kernel_driver(INTERFACE)
-                print(f'Reattached kernel driver to interface {INTERFACE}')
-            usb.util.dispose_resources(dev)
+            try:
+                usb.util.release_interface(dev, INTERFACE)
+            finally:
+                if detached:
+                    dev.attach_kernel_driver(INTERFACE)
+                    say(f'Reattached kernel driver to interface {INTERFACE}')
+                usb.util.dispose_resources(dev)
+                signal.signal(signal.SIGINT, ctrl_c)
 
 
 if __name__ == '__main__':

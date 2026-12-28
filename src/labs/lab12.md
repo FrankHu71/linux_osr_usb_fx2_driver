@@ -48,7 +48,8 @@ show your own mask for longer, pass `--mask` and `--seconds` (up to 60):
 sudo python3 src/labs/lab12.py --mask 0x0f --seconds 10
 ```
 
-Press Ctrl+C at any time; the script still restores the saved mask.
+Press Ctrl+C to end the wait early; the script still restores the saved
+mask.
 
 ## 3. Share the board with a kernel driver
 
@@ -114,20 +115,34 @@ echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="0547", ATTR{idProduct}=="1002", MODE="0
     sudo tee /etc/udev/rules.d/50-osr-fx2.rules
 sudo udevadm control --reload
 sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=0547 --attr-match=idProduct=1002
+id -nG
+```
+
+If `plugdev` isn't in the list that `id -nG` printed, add yourself to it:
+
+```sh
 sudo usermod -aG plugdev "$USER"
 ```
 
 Log out and back in so your new group membership takes effect. Then
 `python3 src/labs/lab12.py` works without `sudo`. Anyone in `plugdev` can
-now control the board, so add only users you trust. To undo the change,
-remove the rule and your group membership, then unplug and reconnect the
-board (or detach and reattach it over USB/IP). Removing a rule doesn't
-change a device node that already exists; the node gets the default
-permissions again only when the board reconnects.
+now control the board, so add only users you trust.
+
+To undo the change, remove the rule, then unplug and reconnect the board
+(or detach and reattach it over USB/IP). Removing a rule doesn't change a
+device node that already exists; the node gets the default permissions
+again only when the board reconnects.
 
 ```sh
 sudo rm /etc/udev/rules.d/50-osr-fx2.rules
 sudo udevadm control --reload
+```
+
+If you added yourself to `plugdev` for this lab, also remove that
+membership. Skip this if you were already in the group, because other
+devices may rely on it:
+
+```sh
 sudo gpasswd -d "$USER" plugdev
 ```
 
@@ -181,3 +196,10 @@ the API is different.
 Behind PyUSB, libusb opens `/dev/bus/usb/BBB/DDD` and uses `ioctl()` calls
 to ask the kernel's *usbfs* driver to send the transfers. So the kernel is
 still involved, but you don't write any kernel code.
+
+A kernel driver's cleanup runs even if its user disappears. A script must
+protect its own cleanup instead. `lab12.py` ignores Ctrl+C everywhere
+except the wait, so an interrupt can't stop it halfway through detaching,
+restoring the bar graph, or reattaching the kernel driver. Every transfer
+has a 2-second timeout, so the script never hangs with Ctrl+C ignored. The
+`finally` blocks run the cleanup steps even after an error.
