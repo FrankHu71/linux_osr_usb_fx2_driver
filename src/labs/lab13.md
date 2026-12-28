@@ -136,8 +136,16 @@ depth 4: 2097152 bytes in 4.595 s = 0.45 MB/s; round trip avg 4485 us, max 6392 
 You can also stop a run with Ctrl+C. The driver cancels the run right
 away, `tee` exits, and `result` says `interrupted`. Unplugging the board
 (or detaching it over USB/IP) during a run makes the write fail with
-`No such device`, and `result` says `board gone`. Unloading the module
-during a run also stops it, with `driver unbound`.
+`No such device`. Unloading the module during a run also stops it the same
+way. In both cases the `result` file disappears along with the driver's
+interface, so read the outcome from the kernel log instead:
+
+```sh
+sudo dmesg | grep osrfx2_lab13 | tail -n 1
+```
+
+It ends with `(board gone)` after an unplug, or `(driver unbound)` after
+`rmmod`.
 
 A cancelled run can leave packets in the board's small loopback buffer.
 While that buffer is full, the board refuses new data. So the next run
