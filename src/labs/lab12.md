@@ -115,10 +115,12 @@ echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="0547", ATTR{idProduct}=="1002", MODE="0
     sudo tee /etc/udev/rules.d/50-osr-fx2.rules
 sudo udevadm control --reload
 sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=0547 --attr-match=idProduct=1002
-id -nG
+id -nG "$USER"
 ```
 
-If `plugdev` isn't in the list that `id -nG` printed, add yourself to it:
+If `plugdev` isn't in the list, add yourself to it. (`id -nG "$USER"`
+reads your account's groups. Plain `id -nG` shows only the groups of the
+current login session, which may be out of date.)
 
 ```sh
 sudo usermod -aG plugdev "$USER"

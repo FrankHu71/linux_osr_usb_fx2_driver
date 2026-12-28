@@ -145,6 +145,9 @@ def main():
                     dev.attach_kernel_driver(INTERFACE)
                     say(f'Reattached kernel driver to interface {INTERFACE}')
                 usb.util.dispose_resources(dev)
+                # Python resets its own handlers to the default while exiting, so a
+                # late Ctrl+C would turn this clean finish into an interrupted exit.
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
 if __name__ == '__main__':
