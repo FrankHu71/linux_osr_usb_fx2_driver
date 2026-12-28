@@ -17,6 +17,7 @@ import argparse
 import collections
 import errno
 import os
+import queue
 import shutil
 import signal
 import socket
@@ -70,6 +71,7 @@ RET_SUBMIT = 3
 RET_UNLINK = 4
 USBIP_DIR_IN = 1
 USB_SPEED_HIGH = 3
+URB_ZERO_PACKET = 0x0040
 
 ESTALL = -errno.EPIPE
 EUNLINKED = -errno.ECONNRESET
@@ -104,6 +106,7 @@ class Urb:
         self.data = data
         self.done = 0
         self.received = bytearray()
+        self.packets = collections.deque()
 
 
 class Fx2Device:
@@ -117,6 +120,7 @@ class Fx2Device:
         self.bargraph = args.bargraph
         self.fifo_packets = args.fifo_packets
         self.conn = None
+        self.outq = None
         self._reset_usb_state()
 
     def _reset_usb_state(self):
@@ -161,13 +165,35 @@ class Fx2Device:
                 return False
             self._reset_usb_state()
             self.conn = conn
+            # Replies go through a per-connection writer thread so a peer
+            # that stops reading cannot block callers holding the lock.
+            self.outq = queue.Queue()
+            threading.Thread(target=self._writer, args=(conn, self.outq),
+                             daemon=True).start()
             return True
+
+    @staticmethod
+    def _writer(conn, outq):
+        while True:
+            message = outq.get()
+            if message is None:
+                return
+            try:
+                conn.sendall(message)
+            except OSError:
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
 
     def detach(self, conn):
         with self.lock:
             if self.conn is not conn:
                 return
             self.conn = None
+            self.outq.put(None)
+            self.outq = None
             self._reset_usb_state()
         try:
             conn.shutdown(socket.SHUT_RDWR)
@@ -185,10 +211,7 @@ class Fx2Device:
         return True
 
     def _send(self, header, payload=b""):
-        try:
-            self.conn.sendall(header + payload)
-        except OSError:
-            pass
+        self.outq.put(header + payload)
 
     def _complete(self, urb, status, data=b""):
         self.pending.pop(urb.seqnum, None)
@@ -197,9 +220,9 @@ class Fx2Device:
                              status, actual, 0, 0, 0)
         self._send(header, data if urb.direction == USBIP_DIR_IN else b"")
 
-    def submit(self, urb):
+    def submit(self, conn, urb):
         with self.lock:
-            if not self.conn:
+            if self.conn is not conn:
                 return
             ep = urb.ep | (0x80 if urb.direction == USBIP_DIR_IN else 0)
             if urb.ep == 0:
@@ -212,6 +235,12 @@ class Fx2Device:
                 self._complete(urb, ESTALL)
                 return
             urb.endpoint = ep
+            if ep == EP_BULK_OUT:
+                data = urb.data
+                urb.packets.extend(data[i:i + BULK_PACKET]
+                                   for i in range(0, len(data), BULK_PACKET))
+                if not data or (urb.flags & URB_ZERO_PACKET and len(data) % BULK_PACKET == 0):
+                    urb.packets.append(b"")
             self.pending[urb.seqnum] = urb
             if ep == EP_INTERRUPT_IN and self.report_fresh:
                 # The firmware reports the current mask as soon as a host
@@ -221,12 +250,13 @@ class Fx2Device:
                 self.reports.extend([self.switches, self.switches])
             self._pump()
 
-    def unlink(self, seqnum, target):
+    def unlink(self, conn, seqnum, target):
         with self.lock:
-            if not self.conn:
+            if self.conn is not conn:
                 return
             urb = self.pending.pop(target, None)
-            if urb is not None and urb.endpoint == EP_INTERRUPT_IN:
+            if (urb is not None and urb.endpoint == EP_INTERRUPT_IN
+                    and self._first_pending(EP_INTERRUPT_IN) is None):
                 self.report_fresh = True
             status = EUNLINKED if urb is not None else 0
             self._send(struct.pack(">IIIIIi24x", RET_UNLINK, seqnum, 0, 0, 0, status))
@@ -250,10 +280,10 @@ class Fx2Device:
 
             urb = self._first_pending(EP_BULK_OUT)
             while urb and len(self.fifo) < self.fifo_packets:
-                chunk = urb.data[urb.done:urb.done + BULK_PACKET]
+                chunk = urb.packets.popleft()
                 self.fifo.append(chunk)
                 urb.done += len(chunk)
-                if urb.done >= len(urb.data):
+                if not urb.packets:
                     self._complete(urb, 0)
                     progress = True
                     break
@@ -435,11 +465,11 @@ class Simulator:
                         data = recv_exact(conn, length)
                     if packets not in (0, -1, 0xFFFFFFFF):
                         recv_exact(conn, 16 * packets)
-                    self.device.submit(Urb(seqnum, ep, direction, max(length, 0),
+                    self.device.submit(conn, Urb(seqnum, ep, direction, max(length, 0),
                                            flags, setup, data))
                 elif command == CMD_UNLINK:
                     target, = struct.unpack(">I", header[20:24])
-                    self.device.unlink(seqnum, target)
+                    self.device.unlink(conn, seqnum, target)
                 else:
                     break
         except (OSError, ConnectionError):
