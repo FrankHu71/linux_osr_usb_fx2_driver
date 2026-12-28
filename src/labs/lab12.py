@@ -141,13 +141,15 @@ def main():
             try:
                 usb.util.release_interface(dev, INTERFACE)
             finally:
-                if detached:
-                    dev.attach_kernel_driver(INTERFACE)
-                    say(f'Reattached kernel driver to interface {INTERFACE}')
-                usb.util.dispose_resources(dev)
-                # Python resets its own handlers to the default while exiting, so a
-                # late Ctrl+C would turn this clean finish into an interrupted exit.
-                signal.signal(signal.SIGINT, signal.SIG_IGN)
+                try:
+                    if detached:
+                        dev.attach_kernel_driver(INTERFACE)
+                        say(f'Reattached kernel driver to interface {INTERFACE}')
+                finally:
+                    # Python resets its own handlers to the default while exiting, so a
+                    # late Ctrl+C would turn this clean finish into an interrupted exit.
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                    usb.util.dispose_resources(dev)
 
 
 if __name__ == '__main__':
