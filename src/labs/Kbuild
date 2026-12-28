@@ -8,3 +8,4 @@ obj-m += lab8.o
 obj-m += lab9.o
 obj-m += lab10.o
 obj-m += lab11.o
+obj-m += lab13.o
