@@ -330,6 +330,8 @@ class Fx2Device:
                 self.halted.discard(index)
             else:
                 self.halted.add(index)
+                for urb in [u for u in self.pending.values() if u.endpoint == index]:
+                    self._complete(urb, ESTALL, bytes(urb.received))
             return b""
         if request_type == 0x00 and request in (1, 3):
             return b""
@@ -391,6 +393,7 @@ class Simulator:
                            0x0000, 0, 0, 0, self.device.configuration, 1, 1)
 
     def handle_client(self, conn, peer):
+        attached = False
         try:
             version, code, _ = struct.unpack(">HHI", recv_exact(conn, 8))
             if code == OP_REQ_DEVLIST:
@@ -406,11 +409,15 @@ class Simulator:
                 conn.sendall(struct.pack(">HHI", version, OP_REP_IMPORT, 1))
                 conn.close()
                 return
+            attached = True
             conn.sendall(struct.pack(">HHI", version, OP_REP_IMPORT, 0)
                          + self.usb_device_record())
             self.log(f"attached by {peer[0]} as busid {self.busid}")
         except (OSError, ConnectionError, struct.error):
-            conn.close()
+            if attached:
+                self.device.detach(conn)
+            else:
+                conn.close()
             return
         self.urb_loop(conn)
 
@@ -465,13 +472,14 @@ class Simulator:
                 self.device.set_switches(int(rest[0], 0))
                 return self.device.state()
             if name == "flip" and rest:
-                mask = self.device.switches
-                for bit in rest:
-                    bit = int(bit, 0)
-                    if not 0 <= bit <= 7:
-                        return "error: switch bits are 0-7"
-                    mask ^= 1 << bit
-                self.device.set_switches(mask)
+                bits = [int(bit, 0) for bit in rest]
+                if not all(0 <= bit <= 7 for bit in bits):
+                    return "error: switch bits are 0-7"
+                with self.device.lock:
+                    mask = self.device.switches
+                    for bit in bits:
+                        mask ^= 1 << bit
+                    self.device.set_switches(mask)
                 return self.device.state()
             if name == "unplug":
                 return "unplugged" if self.device.unplug() else "error: not attached"
