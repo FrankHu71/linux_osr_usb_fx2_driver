@@ -213,6 +213,12 @@ the bar graph, and restores the saved mask. The guide covers detaching a
 kernel driver, a udev rule for running without `sudo`, and when a kernel
 driver is still the right choice.
 
+[Lab 13](src/labs/lab13.md) loops a fixed amount of verified data through the
+bulk endpoints with 1 to 16 URBs in flight and reports throughput and
+round-trip latency for each queue depth. The guide explains high-speed
+bulk packet size, why queuing URBs helps until the link is busy, how runs
+are cancelled, and the bar-graph side effect.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
