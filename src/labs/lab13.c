@@ -276,13 +276,15 @@ static int lab13_drain(struct lab13 *lab, struct urb *urb, u8 *buf, ktime_t dead
 				      lab13_jiffies_left(deadline)));
 		if (left <= 0)
 			usb_kill_urb(urb);	/* waits until the URB is finished */
-		if (!urb->status) {
+		if (!urb->status)
 			drained++;	/* a stale packet, even if it arrived as we gave up */
-			continue;
-		}
-		if (left < 0)
+		if (left < 0) {
 			ret = -EINTR;
-		else if (!left && (urb->status == -ENOENT || urb->status == -ECONNRESET))
+			break;
+		}
+		if (!urb->status)
+			continue;
+		if (!left && (urb->status == -ENOENT || urb->status == -ECONNRESET))
 			ret = 0;	/* nothing more came back: the buffer is empty */
 		else
 			ret = urb->status;
@@ -387,6 +389,8 @@ static int lab13_run(struct lab13 *lab, unsigned int depth)
 	latency_max = lab->latency_max_ns;
 	if (received == packets)
 		ret = 0;
+	else if (lab->usb->state == USB_STATE_NOTATTACHED)
+		ret = -ENODEV;	/* unplugged, even if disconnect() hasn't run yet */
 	else if (lab->gone)
 		ret = lab->unplugged ? -ENODEV : -ESHUTDOWN;
 	else
