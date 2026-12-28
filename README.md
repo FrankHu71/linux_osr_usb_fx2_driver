@@ -26,6 +26,15 @@ The `check` target runs hardware-independent switch debounce tests.
 
 Connect the physical board to Linux directly or
 [attach it to the guest over USB/IP](docs/debugging.md#check-windows-hosted-usbip).
+Without a board, attach the [software simulator](src/simulator/README.md)
+instead. Every command below and every lab also runs against it:
+
+```sh
+python3 src/simulator/fx2sim.py &
+sudo modprobe vhci-hcd
+sudo usbip attach -r 127.0.0.1 -b 1-1
+```
+
 Then load the driver and check the device node:
 
 ```sh
@@ -227,6 +236,7 @@ commands.
 
 - [Architecture](docs/architecture.md): USB endpoints, device lifetime, and the userspace API
 - [Debugging](docs/debugging.md): USB/IP, driver binding, and hardware checks
+- [Simulator](src/simulator/README.md): a Python USB/IP stand-in for the board, with switch and unplug controls
 - [Development log](docs/development-log.md): project and test milestones
 - [VM selection](docs/decisions/0001-vm-selection.md): Ubuntu on QEMU/WHPX for Windows-hosted hardware tests
 - [Changelog](CHANGELOG.md): changes by release
