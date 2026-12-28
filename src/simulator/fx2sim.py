@@ -76,6 +76,9 @@ URB_ZERO_PACKET = 0x0040
 MAX_TRANSFER = 1 << 20
 MAX_PENDING_URBS = 1024
 MAX_PENDING_BYTES = 16 << 20
+MAX_CLIENTS = 32
+MAX_COMMAND = 1024
+HANDSHAKE_TIMEOUT = 10
 
 ESTALL = -errno.EPIPE
 EUNLINKED = -errno.ECONNRESET
@@ -474,6 +477,7 @@ class Simulator:
         self.busid = args.busid
         self.stopping = threading.Event()
         self.print_lock = threading.Lock()
+        self.client_slots = threading.BoundedSemaphore(MAX_CLIENTS)
 
     def log(self, message):
         with self.print_lock:
@@ -488,6 +492,10 @@ class Simulator:
 
     def handle_client(self, conn, peer):
         attached = False
+        # A client gets a few seconds to finish the handshake; after import,
+        # URB traffic may legitimately be idle for a long time.
+        conn.settimeout(HANDSHAKE_TIMEOUT)
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             version, code, _ = struct.unpack(">HHI", recv_exact(conn, 8))
             if code == OP_REQ_DEVLIST:
@@ -507,6 +515,7 @@ class Simulator:
             conn.sendall(struct.pack(">HHI", version, OP_REP_IMPORT, 0)
                          + self.usb_device_record())
             self.log(f"attached by {peer[0]} as busid {self.busid}")
+            conn.settimeout(None)
         except (OSError, ConnectionError, struct.error):
             if attached:
                 self.device.detach(conn)
@@ -545,15 +554,27 @@ class Simulator:
             pass
         self.device.detach(conn)
 
-    def serve_usbip(self, server):
+    def serve(self, server, handler):
+        """Accept connections, running each in a thread, up to MAX_CLIENTS at once."""
         while not self.stopping.is_set():
             try:
                 conn, peer = server.accept()
             except OSError:
                 break
-            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            threading.Thread(target=self.handle_client, args=(conn, peer),
+            if not self.client_slots.acquire(blocking=False):
+                conn.close()
+                continue
+            threading.Thread(target=self._run_client, args=(handler, conn, peer),
                              daemon=True).start()
+
+    def _run_client(self, handler, conn, peer):
+        try:
+            handler(conn, peer)
+        finally:
+            self.client_slots.release()
+
+    def serve_usbip(self, server):
+        self.serve(server, self.handle_client)
 
     # Control commands -------------------------------------------------------
 
@@ -611,17 +632,20 @@ class Simulator:
         return "plugged in"
 
     def serve_control(self, server):
-        while not self.stopping.is_set():
-            try:
-                conn, _ = server.accept()
-            except OSError:
-                break
-            threading.Thread(target=self.control_client, args=(conn,), daemon=True).start()
+        self.serve(server, self.control_client)
 
-    def control_client(self, conn):
-        with conn, conn.makefile("rw", encoding="utf-8", newline="\n") as stream:
+    def control_client(self, conn, _peer):
+        with conn, conn.makefile("rw", encoding="utf-8", errors="replace",
+                                 newline="\n") as stream:
             try:
-                for line in stream:
+                while True:
+                    line = stream.readline(MAX_COMMAND + 1)
+                    if not line:
+                        break
+                    if len(line) > MAX_COMMAND:
+                        stream.write("error: command too long\n.\n")
+                        stream.flush()
+                        break
                     reply = self.command(line)
                     stream.write(reply + "\n.\n")
                     stream.flush()
@@ -704,14 +728,19 @@ def control_main(args):
             stream.write(line + "\n")
             stream.flush()
             reply = []
+            complete = False
             for text in stream:
                 if text == ".\n":
+                    complete = True
                     break
                 reply.append(text)
     except OSError as err:
         sys.exit(f"fx2sim ctl: cannot reach the simulator on port {args.control_port}: {err}")
     output = "".join(reply)
     sys.stdout.write(output)
+    if not complete:
+        sys.exit("fx2sim ctl: the simulator closed the connection without replying "
+                 "(too many open connections?)")
     return 1 if output.startswith("error:") else 0
 
 

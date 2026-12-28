@@ -143,4 +143,7 @@ Run `python3 src/simulator/fx2sim.py --help` for the full list:
 `--seven-segment`, `--fifo-packets`, `--attach`, and `--attach-host`.
 
 Keep the default `--host 127.0.0.1` unless you want another machine to attach
-the simulated board. USB/IP has no authentication.
+the simulated board. USB/IP has no authentication. To stay responsive, the
+simulator accepts at most 32 connections at once. It disconnects a USB/IP client
+that does not finish its handshake within 10 seconds, stops reading replies, or
+queues more than 1024 transfers (16 MiB).
