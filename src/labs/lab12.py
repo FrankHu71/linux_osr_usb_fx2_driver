@@ -7,7 +7,7 @@ import errno
 import os
 import signal
 import sys
-import threading
+import time
 
 try:
     import usb.core
@@ -100,12 +100,17 @@ def main():
         sys.exit(f'{name or "A kernel driver"} is bound to interface {INTERFACE}. '
                  f'Unload it ({hint}) or run with --detach.')
 
-    # Ctrl+C only ends the wait below: the handler sets an event instead of
+    # Ctrl+C only ends the wait below: the handler sets a flag instead of
     # raising KeyboardInterrupt, so an interrupt can never stop a detach,
     # the restore, or the reattach halfway. Every USB call has a timeout.
-    stop = threading.Event()
+    stopped = False
+
+    def on_ctrl_c(signum, frame):
+        nonlocal stopped
+        stopped = True
+
     if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
-        signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
+        signal.signal(signal.SIGINT, on_ctrl_c)
     detached = False
     saved = None
     try:
@@ -122,7 +127,10 @@ def main():
         shown = switches if args.mask is None else args.mask
         write_bargraph(dev, shown)
         say(f'Bar graph set to 0x{shown:02x} for {args.seconds:g} s (Ctrl+C restores it now)')
-        if stop.wait(args.seconds):
+        deadline = time.monotonic() + args.seconds
+        while not stopped and time.monotonic() < deadline:
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+        if stopped:
             say('')
     finally:
         try:

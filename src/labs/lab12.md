@@ -199,9 +199,9 @@ still involved, but you don't write any kernel code.
 
 A kernel driver's cleanup runs even if its user disappears. A script must
 protect its own cleanup instead. In `lab12.py`, Ctrl+C runs a small signal
-handler that only sets a `threading.Event`. The wait is `stop.wait()`,
-which returns early when the event is set. No exception interrupts the
-script, so Ctrl+C can't stop it halfway through detaching, restoring the
-bar graph, or reattaching the kernel driver. Every transfer has a 2-second
-timeout, so the script never hangs. The `finally` blocks run the cleanup
-steps even after an error.
+handler that only sets the `stopped` flag. The wait sleeps in steps of at
+most 0.1 seconds and ends early once the flag is set. No exception
+interrupts the script, so Ctrl+C can't stop it halfway through detaching,
+restoring the bar graph, or reattaching the kernel driver. Every transfer
+has a 2-second timeout, so the script never hangs. The `finally` blocks run
+the cleanup steps even after an error.
