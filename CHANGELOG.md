@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added `src/simulator/fx2sim.py`, a Python USB/IP simulator of the FX2 board
+  with switch, LED, bulk loopback, and unplug support, so the driver, labs, and
+  `fx2-test` can run without hardware.
 - Added `watch-switch-events` and an opt-in ioctl for interrupts on the FX2
   switch endpoint, without changing the bulk or polling APIs.
 - Added `fx2-test reconnect` to verify that a stale device handle fails and
