@@ -207,6 +207,12 @@ switch mask, and the log follows each probe's reference-counted state
 through disconnect, reconnect, and the last `close()`. A stale handle gets
 `ENODEV` and never touches the vanished board.
 
+[Lab 12](src/labs/lab12.md) controls the board from userspace with a short
+PyUSB script, with no kernel module. It reads the switches, shows them on
+the bar graph, and restores the saved mask. The guide covers detaching a
+kernel driver, a udev rule for running without `sudo`, and when a kernel
+driver is still the right choice.
+
 The regular `make -C src` build does not build the labs. Reload
 `src/osrfx2.ko` after unloading the lab module to use the normal test
 commands.
