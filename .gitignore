@@ -8,3 +8,4 @@
 /src/**/modules.order
 /tests/fx2-test
 /tests/switch-debounce-test
+__pycache__/

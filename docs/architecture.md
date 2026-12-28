@@ -33,5 +33,7 @@ switch events independently of the bulk endpoints.
 
 The [`fx2-test` exerciser](../tests/fx2-test.c) uses the same header and opens
 the character device. Its loopback check compares both transfer sizes and
-payload bytes. It is an integration test that requires the physical board;
-USB/IP is only a way to connect that board to a Linux guest.
+payload bytes. It is an integration test: run it against the physical board,
+connected directly or over USB/IP, or against the
+[software simulator](../src/simulator/README.md) when no board is available.
+Only a run on the physical board validates real USB hardware behavior.

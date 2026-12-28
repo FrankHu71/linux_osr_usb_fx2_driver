@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+- Ignored Python `__pycache__/` directories, and made the simulator reject
+  `--port` and `--control-port` values outside 1-65535 with a clear error.
 - Added `src/simulator/fx2simgui.py`, a Tkinter front panel for the simulator that
   shows the bar graph and seven-segment display and has clickable DIP switches.
 - Added `src/simulator/fx2sim.py`, a Python USB/IP simulator of the FX2 board
   with switch, LED, bulk loopback, and unplug support, so the driver, labs, and
   `fx2-test` can run without hardware.
+- Added driver labs 1-13 in `src/labs/`, each a standalone module or script with
+  a guide: control transfers for the bar graph, seven-segment display, and
+  switches (Labs 1-4), descriptors (Lab 5), usbmon (Lab 6), switch polling
+  (Lab 7), interrupt URBs (Lab 8), a bulk character device (Lab 9), a work-item
+  counter (Lab 10), surprise removal (Lab 11), PyUSB (Lab 12), and URB
+  pipelining (Lab 13).
 - Added `watch-switch-events` and an opt-in ioctl for interrupts on the FX2
   switch endpoint, without changing the bulk or polling APIs.
 - Added `fx2-test reconnect` to verify that a stale device handle fails and

@@ -2,8 +2,10 @@
 
 ## Validation
 
-List the build and test commands you ran. If you tested the physical FX2,
-record the kernel version and loopback result. Say if hardware was unavailable.
+List the build and test commands you ran. Report build-only, simulator
+(`src/simulator/fx2sim.py`), and physical-board results separately. If you
+tested the physical FX2, record the kernel version and loopback result. Say if
+hardware was unavailable.
 
 ## Compatibility
 
