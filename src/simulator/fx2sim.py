@@ -314,6 +314,28 @@ class Fx2Device:
             self.closed = True
         self.unplug()
 
+    def _halt(self, ep):
+        self.halted.add(ep)
+        for urb in [u for u in self.pending.values() if u.endpoint == ep]:
+            self._complete(urb, ESTALL, bytes(urb.received))
+        if ep == EP_INTERRUPT_IN:
+            # Polling stopped; restart with the current mask, not old reports.
+            self.reports.clear()
+            self.report_fresh = True
+
+    def stall(self, ep):
+        """Halt an endpoint from the device side, as firmware would.
+
+        Queued transfers on it fail with EPIPE, and later ones stall until the
+        host sends CLEAR_FEATURE(ENDPOINT_HALT). False if not attached.
+        """
+        with self.lock:
+            if not self.conn:
+                return False
+            self._halt(ep)
+            self.log(f"endpoint 0x{ep:02x} stalled")
+            return True
+
     def _send(self, header, payload=b""):
         self.outq.send(header + payload)
 
@@ -490,13 +512,7 @@ class Fx2Device:
             if request == 1:
                 self.halted.discard(index)
             else:
-                self.halted.add(index)
-                for urb in [u for u in self.pending.values() if u.endpoint == index]:
-                    self._complete(urb, ESTALL, bytes(urb.received))
-                if index == EP_INTERRUPT_IN:
-                    # Polling stopped; restart with the current mask, not old reports.
-                    self.reports.clear()
-                    self.report_fresh = True
+                self._halt(index)
             return b""
         if request_type == 0x00 and request in (1, 3):
             return b""
@@ -552,7 +568,7 @@ class Simulator:
     """The simulated board, its USB/IP and control servers, and the public API.
 
     Front ends (the terminal console, 'ctl', fx2simgui.py) use only:
-    subscribe(), snapshot(), set_switches(), flip(), unplug(), plug(),
+    subscribe(), snapshot(), set_switches(), flip(), unplug(), plug(), stall(),
     attach_command(), start(), stop(), stopped, shutdown(), and busid.
     """
 
@@ -604,6 +620,12 @@ class Simulator:
     def unplug(self):
         """Disconnect the board like pulling the cable. False if not attached."""
         return self.device.unplug()
+
+    def stall(self, ep):
+        """Stall endpoint 0x81, 0x06, or 0x88 from the device side. False if not attached."""
+        if ep not in (EP_INTERRUPT_IN, EP_BULK_OUT, EP_BULK_IN):
+            raise ValueError("endpoint must be 0x81, 0x06, or 0x88")
+        return self.device.stall(ep)
 
     def stop(self):
         self.stopping.set()
@@ -735,6 +757,11 @@ class Simulator:
                 return self.snapshot().describe()
             if name == "unplug":
                 return "unplugged" if self.unplug() else "error: not attached"
+            if name == "stall" and len(rest) == 1:
+                ep = int(rest[0], 0)
+                if ep not in (EP_INTERRUPT_IN, EP_BULK_OUT, EP_BULK_IN):
+                    return "error: endpoint must be 0x81, 0x06, or 0x88"
+                return f"endpoint 0x{ep:02x} stalled" if self.stall(ep) else "error: not attached"
             if name == "plug":
                 return self.plug()
             if name == "quit":
@@ -894,6 +921,7 @@ HELP = """commands:
   switches MASK         set all eight switches, for example: switches 0x9a
   flip BIT [BIT...]     toggle switch bits 0-7 (one interrupt report)
   unplug                disconnect the board (like pulling the cable)
+  stall EP              stall endpoint 0x81, 0x06, or 0x88 from the device side
   plug                  attach again with 'usbip attach' (needs root or sudo -n)
   quit                  unplug and stop the simulator"""
 

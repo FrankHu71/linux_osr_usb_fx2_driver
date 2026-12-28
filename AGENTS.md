@@ -5,7 +5,7 @@
   board simulator and its Tkinter front panel (`fx2simgui.py`) in
   `src/simulator/` (standard library only). Keep `fx2sim.py` as the engine and
   `fx2simgui.py` as a view that uses only the engine's public API
-  (`subscribe`, `snapshot`, `flip`, `set_switches`, `unplug`, `plug`,
+  (`subscribe`, `snapshot`, `flip`, `set_switches`, `unplug`, `plug`, `stall`,
   `attach_command`, `start`, `stop`, `stopped`, `shutdown`, and `busid`).
 - Keep `src/osrfx2_ioctl.h` as the single definition of the ABI. Preserve
   ioctl numbers, payload sizes, and device names unless a change explicitly

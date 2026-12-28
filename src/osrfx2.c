@@ -10,6 +10,7 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/usb.h>
+#include <linux/workqueue.h>
 
 #include "osrfx2_ioctl.h"
 
@@ -19,6 +20,8 @@
 #define FX2_BULK_IN         0x88
 #define FX2_INTERRUPT_IN    0x81
 #define FX2_TIMEOUT_MS      2000
+#define FX2_SWITCH_RETRY_MS 100
+#define FX2_SWITCH_RETRIES  10
 #define FX2_READ_SEVEN_SEG  0xd4
 #define FX2_READ_SWITCHES   0xd6
 #define FX2_READ_BARGRAPH   0xd7
@@ -34,6 +37,9 @@ struct osrfx2 {
 	wait_queue_head_t switch_wait;
 	struct urb *switch_urb;
 	u8 *switch_report;
+	struct delayed_work switch_retry;
+	unsigned int switch_failures;
+	bool switch_stalled;
 	int switch_error;
 	u8 switch_mask;
 	bool switch_seen;
@@ -49,6 +55,44 @@ struct osrfx2 {
 
 static DEFINE_IDA(osrfx2_ids);
 
+/* Statuses that mean the URB was cancelled or the device is going away. */
+static bool osrfx2_switch_fatal(int status)
+{
+	switch (status) {
+	case -ENOENT:
+	case -ECONNRESET:
+	case -ESHUTDOWN:
+	case -ENODEV:
+	case -EPERM:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+ * Handle a failed switch URB or resubmit; called with switch_lock held.
+ * Stalls and transient errors are retried from a work item, which can sleep
+ * to clear a halt. Returns true if waiters must see the new switch_error.
+ */
+static bool osrfx2_switch_failed(struct osrfx2 *fx2, int status)
+{
+	if (fx2->switch_error)
+		return false;
+	if (!osrfx2_switch_fatal(status) && fx2->switch_failures < FX2_SWITCH_RETRIES) {
+		++fx2->switch_failures;
+		if (status == -EPIPE)
+			fx2->switch_stalled = true;
+		schedule_delayed_work(&fx2->switch_retry, msecs_to_jiffies(FX2_SWITCH_RETRY_MS));
+		return false;
+	}
+	if (!osrfx2_switch_fatal(status))
+		dev_warn(&fx2->usb->dev, "switch events stopped after %u failed retries: %d\n",
+			 fx2->switch_failures, status);
+	fx2->switch_error = status == -ESHUTDOWN ? -ENODEV : status;
+	return true;
+}
+
 static void osrfx2_switch_complete(struct urb *urb)
 {
 	struct osrfx2 *fx2 = urb->context;
@@ -61,12 +105,15 @@ static void osrfx2_switch_complete(struct urb *urb)
 		spin_unlock_irqrestore(&fx2->switch_lock, flags);
 		return;
 	}
-	if (!ret && urb->actual_length == 1 &&
-	    (!fx2->switch_seen || fx2->switch_report[0] != fx2->switch_mask)) {
-		fx2->switch_mask = fx2->switch_report[0];
-		fx2->switch_seen = true;
-		fx2->switch_pending = true;
-		notify = true;
+	if (!ret) {
+		fx2->switch_failures = 0;
+		if (urb->actual_length == 1 &&
+		    (!fx2->switch_seen || fx2->switch_report[0] != fx2->switch_mask)) {
+			fx2->switch_mask = fx2->switch_report[0];
+			fx2->switch_seen = true;
+			fx2->switch_pending = true;
+			notify = true;
+		}
 	}
 	spin_unlock_irqrestore(&fx2->switch_lock, flags);
 
@@ -75,12 +122,42 @@ static void osrfx2_switch_complete(struct urb *urb)
 		ret = usb_submit_urb(urb, GFP_ATOMIC);
 	if (ret) {
 		spin_lock_irqsave(&fx2->switch_lock, flags);
-		if (!fx2->switch_error) {
-			fx2->switch_error = ret == -ESHUTDOWN ? -ENODEV : ret;
-			notify = true;
-		}
+		notify |= osrfx2_switch_failed(fx2, ret);
 		spin_unlock_irqrestore(&fx2->switch_lock, flags);
 	}
+	if (notify)
+		wake_up_interruptible_all(&fx2->switch_wait);
+}
+
+static void osrfx2_switch_retry(struct work_struct *work)
+{
+	struct osrfx2 *fx2 = container_of(to_delayed_work(work), struct osrfx2, switch_retry);
+	bool stalled, notify;
+	int ret;
+
+	spin_lock_irq(&fx2->switch_lock);
+	ret = fx2->switch_error;
+	stalled = fx2->switch_stalled;
+	fx2->switch_stalled = false;
+	spin_unlock_irq(&fx2->switch_lock);
+	if (ret)
+		return;
+
+	/* Clearing the halt also resets the endpoint's data toggle. */
+	if (stalled)
+		ret = usb_clear_halt(fx2->usb, fx2->switch_urb->pipe);
+	if (stalled && !ret)
+		dev_info(&fx2->usb->dev, "cleared a stall on the switch endpoint\n");
+	stalled = stalled && ret;
+	if (!ret)
+		ret = usb_submit_urb(fx2->switch_urb, GFP_KERNEL);
+	if (!ret)
+		return;
+
+	spin_lock_irq(&fx2->switch_lock);
+	fx2->switch_stalled |= stalled;
+	notify = osrfx2_switch_failed(fx2, ret);
+	spin_unlock_irq(&fx2->switch_lock);
 	if (notify)
 		wake_up_interruptible_all(&fx2->switch_wait);
 }
@@ -127,6 +204,8 @@ static void osrfx2_stop_switch_events(struct osrfx2 *fx2)
 	wake_up_interruptible_all(&fx2->switch_wait);
 	if (fx2->switch_urb)
 		usb_poison_urb(fx2->switch_urb);
+	/* switch_error is set, so neither the URB nor the work can requeue it. */
+	cancel_delayed_work_sync(&fx2->switch_retry);
 }
 
 static void osrfx2_free(struct kref *ref)
@@ -399,6 +478,7 @@ static int osrfx2_probe(struct usb_interface *interface,
 	mutex_init(&fx2->lock);
 	spin_lock_init(&fx2->switch_lock);
 	init_waitqueue_head(&fx2->switch_wait);
+	INIT_DELAYED_WORK(&fx2->switch_retry, osrfx2_switch_retry);
 
 	snprintf(fx2->name, sizeof(fx2->name), "osrfx2%d", fx2->index);
 	fx2->misc.minor = MISC_DYNAMIC_MINOR;
