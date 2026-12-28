@@ -207,6 +207,7 @@ class Fx2Device:
         self.listeners = []
         self.closed = False
         self._reset_usb_state()
+        self.published = self.snapshot()
 
     def _reset_usb_state(self):
         self.configuration = 0
@@ -234,6 +235,9 @@ class Fx2Device:
 
     def _changed(self):
         state = self.snapshot()
+        if state == self.published:
+            return
+        self.published = state
         for callback in self.listeners:
             callback(state)
 
@@ -329,36 +333,43 @@ class Fx2Device:
         with self.lock:
             if self.conn is not conn:
                 return False
-            ep = urb.ep | (0x80 if urb.direction == USBIP_DIR_IN else 0)
-            if urb.ep == 0:
-                self._control(urb)
-                return True
-            if ep not in (EP_INTERRUPT_IN, EP_BULK_OUT, EP_BULK_IN) or not self.configuration:
-                self._complete(urb, -errno.ENODEV if not self.configuration else ESTALL)
-                return True
-            if ep in self.halted:
-                self._complete(urb, ESTALL)
-                return True
-            if (len(self.pending) >= MAX_PENDING_URBS or
-                    sum(u.length for u in self.pending.values()) + urb.length > MAX_PENDING_BYTES):
-                self.log("client queued too many transfers; disconnecting")
-                return False
-            urb.endpoint = ep
-            if ep == EP_BULK_OUT:
-                data = urb.data
-                urb.packets.extend(data[i:i + BULK_PACKET]
-                                   for i in range(0, len(data), BULK_PACKET))
-                if not data or (urb.flags & URB_ZERO_PACKET and len(data) % BULK_PACKET == 0):
-                    urb.packets.append(b"")
-            self.pending[urb.seqnum] = urb
-            if ep == EP_INTERRUPT_IN and self.report_fresh:
-                # The firmware reports the current mask as soon as a host
-                # starts polling; Lab 8 usually saw two copies.
-                self.report_fresh = False
-                self.reports.clear()
-                self.reports.extend([self.switches, self.switches])
-            self._pump()
+            try:
+                return self._submit(urb)
+            finally:
+                # Loopback traffic and control requests change the FIFO fill.
+                self._changed()
+
+    def _submit(self, urb):
+        ep = urb.ep | (0x80 if urb.direction == USBIP_DIR_IN else 0)
+        if urb.ep == 0:
+            self._control(urb)
             return True
+        if ep not in (EP_INTERRUPT_IN, EP_BULK_OUT, EP_BULK_IN) or not self.configuration:
+            self._complete(urb, -errno.ENODEV if not self.configuration else ESTALL)
+            return True
+        if ep in self.halted:
+            self._complete(urb, ESTALL)
+            return True
+        if (len(self.pending) >= MAX_PENDING_URBS or
+                sum(u.length for u in self.pending.values()) + urb.length > MAX_PENDING_BYTES):
+            self.log("client queued too many transfers; disconnecting")
+            return False
+        urb.endpoint = ep
+        if ep == EP_BULK_OUT:
+            data = urb.data
+            urb.packets.extend(data[i:i + BULK_PACKET]
+                               for i in range(0, len(data), BULK_PACKET))
+            if not data or (urb.flags & URB_ZERO_PACKET and len(data) % BULK_PACKET == 0):
+                urb.packets.append(b"")
+        self.pending[urb.seqnum] = urb
+        if ep == EP_INTERRUPT_IN and self.report_fresh:
+            # The firmware reports the current mask as soon as a host
+            # starts polling; Lab 8 usually saw two copies.
+            self.report_fresh = False
+            self.reports.clear()
+            self.reports.extend([self.switches, self.switches])
+        self._pump()
+        return True
 
     def unlink(self, conn, seqnum, target):
         with self.lock:
@@ -555,6 +566,8 @@ class Simulator:
         # Separate pools so USB/IP clients cannot lock out control commands.
         self.usbip_slots = threading.BoundedSemaphore(MAX_CLIENTS)
         self.control_slots = threading.BoundedSemaphore(MAX_CLIENTS)
+        self.control_conns = set()
+        self.control_lock = threading.Lock()
 
     def log(self, message):
         with self.print_lock:
@@ -706,6 +719,8 @@ class Simulator:
                 return HELP
             if name == "state":
                 return self.snapshot().describe()
+            if self.stopped:
+                return "error: simulator stopped"
             if name == "switches" and len(rest) == 1:
                 mask = int(rest[0], 0)
                 if not 0 <= mask <= 0xFF:
@@ -736,6 +751,8 @@ class Simulator:
         return reply
 
     def _plug(self):
+        if self.stopped:
+            return "error: simulator stopped"
         if self.snapshot().attached:
             return "error: already attached"
         usbip = shutil.which("usbip")
@@ -755,6 +772,18 @@ class Simulator:
         self.serve(server, self.control_client, self.control_slots)
 
     def control_client(self, conn, _peer):
+        with self.control_lock:
+            if self.stopped:
+                conn.close()
+                return
+            self.control_conns.add(conn)
+        try:
+            self._control_session(conn)
+        finally:
+            with self.control_lock:
+                self.control_conns.discard(conn)
+
+    def _control_session(self, conn):
         with conn, conn.makefile("rw", encoding="utf-8", errors="replace",
                                  newline="\n") as stream:
             try:
@@ -839,6 +868,14 @@ class Simulator:
             except OSError:
                 pass
             server.close()
+        # Open 'ctl' sessions would otherwise keep driving a stopped simulator.
+        with self.control_lock:
+            conns = list(self.control_conns)
+        for conn in conns:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def run(self):
         self.start()
