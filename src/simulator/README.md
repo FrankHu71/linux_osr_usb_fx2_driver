@@ -97,6 +97,7 @@ python3 src/simulator/fx2sim.py ctl state
 | `switches MASK` | Set all eight switches at once (one interrupt report) |
 | `flip BIT [BIT...]` | Toggle switch bits 0-7 together (one interrupt report) |
 | `unplug` | Disconnect the board, like pulling the cable |
+| `stall EP` | Stall endpoint `0x81`, `0x06`, or `0x88` from the device side. Queued transfers on it fail with `EPIPE` until the host clears the halt |
 | `plug` | Attach again with `usbip attach` (needs root or passwordless `sudo`) |
 | `quit` | Unplug and stop the simulator |
 

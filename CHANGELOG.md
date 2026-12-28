@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The driver now recovers switch events after an interrupt endpoint stall or a
+  transient USB error: it clears the halt if needed and resubmits the URB,
+  instead of stopping events until the board is replugged. Added a simulator
+  `stall EP` command to test it.
 - Ignored Python `__pycache__/` directories, and made the simulator reject
   `--port` and `--control-port` values outside 1-65535 with a clear error.
 - Added `src/simulator/fx2simgui.py`, a Tkinter front panel for the simulator that
