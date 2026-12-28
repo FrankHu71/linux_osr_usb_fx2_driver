@@ -205,6 +205,7 @@ class Fx2Device:
         self.conn = None
         self.outq = None
         self.listeners = []
+        self.closed = False
         self._reset_usb_state()
 
     def _reset_usb_state(self):
@@ -271,7 +272,7 @@ class Fx2Device:
 
     def attach(self, conn):
         with self.lock:
-            if self.conn:
+            if self.conn or self.closed:
                 return False
             self._reset_usb_state()
             self.conn = conn
@@ -302,6 +303,12 @@ class Fx2Device:
             return False
         self.detach(conn)
         return True
+
+    def close(self):
+        """Refuse new attaches and unplug; used when the simulator shuts down."""
+        with self.lock:
+            self.closed = True
+        self.unplug()
 
     def _send(self, header, payload=b""):
         self.outq.send(header + payload)
@@ -821,7 +828,9 @@ class Simulator:
 
     def shutdown(self):
         self.stopping.set()
-        self.device.unplug()
+        # Closing the device first means a handshake still in flight on another
+        # thread cannot attach after shutdown.
+        self.device.close()
         for server in self.servers:
             # On Linux, close() alone does not wake a thread blocked in
             # accept(), which keeps the port bound; shutdown() does.

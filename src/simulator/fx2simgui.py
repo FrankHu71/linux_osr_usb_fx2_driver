@@ -14,8 +14,8 @@ It accepts the same options as fx2sim.py, and 'fx2sim.py ctl ...' still works
 while the window is open. Needs Tkinter (on Ubuntu: sudo apt install python3-tk).
 """
 
+import collections
 import os
-import queue
 import signal
 import sys
 import threading
@@ -133,11 +133,14 @@ class FrontPanel:
     def __init__(self, root, sim):
         self.root = root
         self.sim = sim
-        # Engine callbacks run on simulator threads; they only enqueue, and
-        # the Tk thread drains the queue in poll().
-        self.events = queue.Queue()
-        sim.subscribe(on_state=lambda state: self.events.put(("state", state)),
-                      on_log=lambda line: self.events.put(("log", line)))
+        # Engine callbacks run on simulator threads. They only hand values off:
+        # the latest BoardState replaces any older one, and log lines are kept
+        # up to LOG_LINES, so a stalled Tk thread cannot make memory grow.
+        # poll() on the Tk thread picks them up.
+        self.pending_lock = threading.Lock()
+        self.pending_state = None
+        self.pending_log = collections.deque(maxlen=LOG_LINES)
+        sim.subscribe(on_state=self._on_state, on_log=self._on_log)
         self.shown = None
 
         root.title("OSR USB-FX2 simulator")
@@ -213,20 +216,22 @@ class FrontPanel:
 
     # Engine events -> view ----------------------------------------------------
 
+    def _on_state(self, state):
+        with self.pending_lock:
+            self.pending_state = state
+
+    def _on_log(self, line):
+        with self.pending_lock:
+            self.pending_log.append(line)
+
     def poll(self):
         if self.sim.stopped:
             self.close()
             return
-        state, lines = None, []
-        while True:
-            try:
-                kind, value = self.events.get_nowait()
-            except queue.Empty:
-                break
-            if kind == "state":
-                state = value
-            else:
-                lines.append(value)
+        with self.pending_lock:
+            state, self.pending_state = self.pending_state, None
+            lines = list(self.pending_log)
+            self.pending_log.clear()
         if state is not None:
             self.render(state)
         self.append_log(lines)
