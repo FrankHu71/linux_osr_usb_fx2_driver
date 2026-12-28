@@ -28,8 +28,8 @@ switch events independently of the bulk endpoints.
 - If the interrupt URB fails with a stall or a transient error such as
   `EPROTO`, the driver retries 100 ms later from a work item. After a stall
   it first clears the halt with `usb_clear_halt()`. Waiters do not see these
-  errors. After ten consecutive failures without a successful report, the
-  driver stops and reports the last error to waiters. Cancellation and
+  errors. If ten retries in a row fail without a successful URB completion,
+  the driver stops and reports the last error to waiters. Cancellation and
   disconnect statuses are never retried.
 - `OSRFX2_WAIT_SWITCH_EVENT` waits for a mask without using the bulk stream.
   It returns `EAGAIN` on a nonblocking file with no pending event; `poll()`
