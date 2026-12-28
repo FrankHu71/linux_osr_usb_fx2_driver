@@ -7,7 +7,7 @@ import errno
 import os
 import signal
 import sys
-import time
+import threading
 
 try:
     import usb.core
@@ -100,9 +100,12 @@ def main():
         sys.exit(f'{name or "A kernel driver"} is bound to interface {INTERFACE}. '
                  f'Unload it ({hint}) or run with --detach.')
 
-    # Ctrl+C may only end the wait below, so it can never leave the board
-    # changed or its kernel driver unbound. Every USB call has a timeout.
-    ctrl_c = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Ctrl+C only ends the wait below: the handler sets an event instead of
+    # raising KeyboardInterrupt, so an interrupt can never stop a detach,
+    # the restore, or the reattach halfway. Every USB call has a timeout.
+    stop = threading.Event()
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
     detached = False
     saved = None
     try:
@@ -119,13 +122,8 @@ def main():
         shown = switches if args.mask is None else args.mask
         write_bargraph(dev, shown)
         say(f'Bar graph set to 0x{shown:02x} for {args.seconds:g} s (Ctrl+C restores it now)')
-        signal.signal(signal.SIGINT, ctrl_c)
-        try:
-            time.sleep(args.seconds)
-        except KeyboardInterrupt:
+        if stop.wait(args.seconds):
             say('')
-        finally:
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
     finally:
         try:
             if saved is not None:
@@ -139,7 +137,6 @@ def main():
                     dev.attach_kernel_driver(INTERFACE)
                     say(f'Reattached kernel driver to interface {INTERFACE}')
                 usb.util.dispose_resources(dev)
-                signal.signal(signal.SIGINT, ctrl_c)
 
 
 if __name__ == '__main__':

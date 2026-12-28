@@ -198,8 +198,10 @@ to ask the kernel's *usbfs* driver to send the transfers. So the kernel is
 still involved, but you don't write any kernel code.
 
 A kernel driver's cleanup runs even if its user disappears. A script must
-protect its own cleanup instead. `lab12.py` ignores Ctrl+C everywhere
-except the wait, so an interrupt can't stop it halfway through detaching,
-restoring the bar graph, or reattaching the kernel driver. Every transfer
-has a 2-second timeout, so the script never hangs with Ctrl+C ignored. The
-`finally` blocks run the cleanup steps even after an error.
+protect its own cleanup instead. In `lab12.py`, Ctrl+C runs a small signal
+handler that only sets a `threading.Event`. The wait is `stop.wait()`,
+which returns early when the event is set. No exception interrupts the
+script, so Ctrl+C can't stop it halfway through detaching, restoring the
+bar graph, or reattaching the kernel driver. Every transfer has a 2-second
+timeout, so the script never hangs. The `finally` blocks run the cleanup
+steps even after an error.
