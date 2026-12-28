@@ -24,6 +24,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 VENDOR_ID = 0x0547
 PRODUCT_ID = 0x1002
@@ -460,9 +461,15 @@ class Fx2Device:
         return None
 
 
-def recv_exact(conn, size):
+def recv_exact(conn, size, deadline=None):
+    """Read exactly size bytes, optionally by an absolute time.monotonic() deadline."""
     data = bytearray()
     while len(data) < size:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("handshake deadline passed")
+            conn.settimeout(remaining)
         chunk = conn.recv(size - len(data))
         if not chunk:
             raise ConnectionError("peer closed the connection")
@@ -477,7 +484,9 @@ class Simulator:
         self.busid = args.busid
         self.stopping = threading.Event()
         self.print_lock = threading.Lock()
-        self.client_slots = threading.BoundedSemaphore(MAX_CLIENTS)
+        # Separate pools so USB/IP clients cannot lock out control commands.
+        self.usbip_slots = threading.BoundedSemaphore(MAX_CLIENTS)
+        self.control_slots = threading.BoundedSemaphore(MAX_CLIENTS)
 
     def log(self, message):
         with self.print_lock:
@@ -492,12 +501,13 @@ class Simulator:
 
     def handle_client(self, conn, peer):
         attached = False
-        # A client gets a few seconds to finish the handshake; after import,
-        # URB traffic may legitimately be idle for a long time.
+        # The whole handshake must finish within HANDSHAKE_TIMEOUT; after
+        # import, URB traffic may legitimately be idle for a long time.
+        deadline = time.monotonic() + HANDSHAKE_TIMEOUT
         conn.settimeout(HANDSHAKE_TIMEOUT)
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            version, code, _ = struct.unpack(">HHI", recv_exact(conn, 8))
+            version, code, _ = struct.unpack(">HHI", recv_exact(conn, 8, deadline))
             if code == OP_REQ_DEVLIST:
                 reply = struct.pack(">HHII", version, OP_REP_DEVLIST, 0, 1)
                 conn.sendall(reply + self.usb_device_record() + b"\xff\x00\x00\x00")
@@ -506,7 +516,7 @@ class Simulator:
             if code != OP_REQ_IMPORT:
                 conn.close()
                 return
-            busid = recv_exact(conn, 32).split(b"\0", 1)[0].decode(errors="replace")
+            busid = recv_exact(conn, 32, deadline).split(b"\0", 1)[0].decode(errors="replace")
             if busid != self.busid or not self.device.attach(conn):
                 conn.sendall(struct.pack(">HHI", version, OP_REP_IMPORT, 1))
                 conn.close()
@@ -554,27 +564,28 @@ class Simulator:
             pass
         self.device.detach(conn)
 
-    def serve(self, server, handler):
+    def serve(self, server, handler, slots):
         """Accept connections, running each in a thread, up to MAX_CLIENTS at once."""
         while not self.stopping.is_set():
             try:
                 conn, peer = server.accept()
             except OSError:
                 break
-            if not self.client_slots.acquire(blocking=False):
+            if not slots.acquire(blocking=False):
                 conn.close()
                 continue
-            threading.Thread(target=self._run_client, args=(handler, conn, peer),
+            threading.Thread(target=self._run_client, args=(handler, conn, peer, slots),
                              daemon=True).start()
 
-    def _run_client(self, handler, conn, peer):
+    @staticmethod
+    def _run_client(handler, conn, peer, slots):
         try:
             handler(conn, peer)
         finally:
-            self.client_slots.release()
+            slots.release()
 
     def serve_usbip(self, server):
-        self.serve(server, self.handle_client)
+        self.serve(server, self.handle_client, self.usbip_slots)
 
     # Control commands -------------------------------------------------------
 
@@ -632,7 +643,7 @@ class Simulator:
         return "plugged in"
 
     def serve_control(self, server):
-        self.serve(server, self.control_client)
+        self.serve(server, self.control_client, self.control_slots)
 
     def control_client(self, conn, _peer):
         with conn, conn.makefile("rw", encoding="utf-8", errors="replace",
